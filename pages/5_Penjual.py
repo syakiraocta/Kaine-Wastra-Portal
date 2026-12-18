@@ -245,6 +245,14 @@ def find_column(columns, candidates):
     return None
 
 
+def parse_price_int(val) -> int:
+    s = clean_cell(val)
+    if not s:
+        return 0
+    digits = re.sub(r"[^\d]", "", s)
+    return int(digits) if digits else 0
+
+
 def load_applications() -> list:
     if not os.path.exists(APPS_FILE):
         save_applications(SEED_APPLICATIONS)
@@ -698,7 +706,6 @@ elif view == "admin_dash":
     registered_partners = get_registered_partners(orders=orders, apps=apps)
 
     sales_df = build_product_sales_df(orders)
-    status_df = build_status_df(orders)
     active_orders = [o for o in orders if o.get("status") != "Ditolak"]
     pending_orders = [o for o in orders if o.get("status") == "Menunggu Konfirmasi"]
     total_omzet = sum(int(o.get("total", 0) or 0) for o in active_orders)
@@ -775,16 +782,54 @@ elif view == "admin_dash":
         st.markdown("### Pengaturan Stok Nimbun & Diskon Kain (Internal Kainé)")
         df_cat = load_catalog()
         name_col = find_column(df_cat.columns, ["Nama Produk", "Nama", "Produk"]) if not df_cat.empty else None
-        fabric_names = sorted({clean_cell(v) for v in df_cat[name_col].dropna()}) if name_col else []
-        if not fabric_names:
-            fabric_names = sorted({it.get("nama") for o in orders for it in (o.get("items") or []) if it.get("nama")})
+        toko_col = find_column(df_cat.columns, ["Toko", "Nama Toko", "Penjual", "Mitra", "Pengrajin"]) if not df_cat.empty else None
+        harga_col = find_column(df_cat.columns, ["Harga (Rp)", "Harga", "Price"]) if not df_cat.empty else None
+        kat_col = find_column(df_cat.columns, ["Kategori", "Category"]) if not df_cat.empty else None
 
+        catalog_rows = {}
+        if not df_cat.empty and name_col:
+            for _, r in df_cat.iterrows():
+                nama_p = clean_cell(r.get(name_col))
+                if not nama_p:
+                    continue
+                catalog_rows[nama_p] = {
+                    "Produk": nama_p,
+                    "Kategori": clean_cell(r.get(kat_col)) if kat_col else "Kainé",
+                    "Pengrajin": clean_cell(r.get(toko_col)) if toko_col else "Kainé",
+                    "Harga": parse_price_int(r.get(harga_col)) if harga_col else 0,
+                }
+
+        sales_map = {}
+        for o in active_orders:
+            for it in (o.get("items") or []):
+                nama_i = clean_cell(it.get("nama"))
+                if not nama_i:
+                    continue
+                sales_map[nama_i] = sales_map.get(nama_i, 0) + int(it.get("qty", 1) or 1)
+                catalog_rows.setdefault(nama_i, {
+                    "Produk": nama_i,
+                    "Kategori": clean_cell(it.get("kategori")) or "Kainé",
+                    "Pengrajin": clean_cell(it.get("toko")) or "Kainé",
+                    "Harga": parse_price_int(it.get("harga")),
+                })
+
+        hoard_dict = controls.get("hoard_stock") or {}
+        for nama_h, stok_h in hoard_dict.items():
+            if int(stok_h or 0) > 0:
+                catalog_rows.setdefault(nama_h, {
+                    "Produk": nama_h,
+                    "Kategori": "Kainé",
+                    "Pengrajin": "Kainé",
+                    "Harga": 0,
+                })
+
+        fabric_names = sorted(catalog_rows.keys())
         if not fabric_names:
-            st.info("Belum ada daftar kain yang bisa diatur.")
+            st.info("Belum ada daftar produk/kain yang bisa diatur.")
         else:
-            chosen_fabric = st.selectbox("Pilih Kain / Produk", fabric_names, key="ctrl_fabric")
-            cur_hoard = int(controls["hoard_stock"].get(chosen_fabric, 0))
-            cur_disc = controls["fabric_discounts"].get(chosen_fabric, {"active": False, "type": "percent", "value": 0})
+            chosen_fabric = st.selectbox("Pilih Produk / Kain", fabric_names, key="ctrl_fabric")
+            cur_hoard = int(hoard_dict.get(chosen_fabric, 0) or 0)
+            cur_disc = (controls.get("fabric_discounts") or {}).get(chosen_fabric, {"active": False, "type": "percent", "value": 0})
 
             c1, c2, c3, c4 = st.columns([1.2, 1.0, 1.2, 1.2])
             with c1:
@@ -796,7 +841,7 @@ elif view == "admin_dash":
             with c4:
                 disc_val = st.number_input("Nilai Diskon (% / Rp)", min_value=0, value=int(cur_disc.get("value", 0)), step=5, key="ctrl_disc_val")
 
-            if st.button("Simpan Pengaturan Kain", type="primary", use_container_width=True):
+            if st.button("Simpan Pengaturan Produk", type="primary", use_container_width=True):
                 controls["hoard_stock"][chosen_fabric] = int(hoard_qty)
                 controls["fabric_discounts"][chosen_fabric] = {
                     "active": bool(disc_active),
@@ -805,15 +850,21 @@ elif view == "admin_dash":
                 }
                 save_kaine_controls(controls)
                 st.success(f"Pengaturan stok nimbun & diskon untuk **{chosen_fabric}** tersimpan.")
+                st.rerun()
 
         st.markdown("#### Ringkasan Konfigurasi Aktif")
+        disc_dict = controls.get("fabric_discounts") or {}
+        all_keys = sorted(set(hoard_dict.keys()) | set(disc_dict.keys()))
         rows = []
-        all_keys = sorted(set(controls["hoard_stock"].keys()) | set(controls["fabric_discounts"].keys()))
         for k in all_keys:
-            d = controls["fabric_discounts"].get(k, {})
+            d = disc_dict.get(k, {})
+            meta = catalog_rows.get(k, {})
             rows.append({
-                "Kain / Produk": k,
-                "Stok Nimbun": int(controls["hoard_stock"].get(k, 0)),
+                "Produk / Kain": k,
+                "Kategori": meta.get("Kategori", "Kainé"),
+                "Pengrajin": meta.get("Pengrajin", "Kainé"),
+                "Harga": format_rupiah(meta.get("Harga", 0)),
+                "Stok Nimbun": int(hoard_dict.get(k, 0) or 0),
                 "Diskon Aktif": "Ya" if d.get("active") else "Tidak",
                 "Tipe": d.get("type", "-"),
                 "Nilai": d.get("value", 0),
@@ -821,4 +872,72 @@ elif view == "admin_dash":
         if rows:
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
         else:
-            st.caption("Belum ada pengaturan kain yang disimpan.")
+            st.caption("Belum ada pengaturan produk yang disimpan.")
+
+        st.markdown("---")
+        st.markdown("### Antrean Prioritas Stok Nimbun (Target Diskon Besar)")
+
+        priority_list = []
+        for nama_p, info in catalog_rows.items():
+            stok_nimbun = int(hoard_dict.get(nama_p, 0) or 0)
+            terjual = int(sales_map.get(nama_p, 0))
+            if stok_nimbun >= 5 or (stok_nimbun > 0 and terjual <= 2):
+                prioritas = "Wajib Sell"
+            elif stok_nimbun > 0:
+                prioritas = "Pantau"
+            else:
+                prioritas = "Normal"
+            priority_list.append({
+                "No": 0,
+                "Produk": info["Produk"],
+                "Kategori": info["Kategori"],
+                "Pengrajin": info["Pengrajin"],
+                "Harga_raw": info["Harga"],
+                "Harga": format_rupiah(info["Harga"]),
+                "Stok Nimbun": stok_nimbun,
+                "Terjual": terjual,
+                "Prioritas": prioritas,
+            })
+
+        priority_df = pd.DataFrame(priority_list)
+        if not priority_df.empty:
+            rank_order = {"Wajib Sell": 0, "Pantau": 1, "Normal": 2}
+            priority_df["_r"] = priority_df["Prioritas"].map(rank_order).fillna(9)
+            priority_df = (
+                priority_df.sort_values(by=["_r", "Stok Nimbun", "Terjual"], ascending=[True, False, True])
+                .drop(columns=["_r"])
+                .reset_index(drop=True)
+            )
+            priority_df["No"] = priority_df.index + 1
+
+            st.dataframe(
+                priority_df[["No", "Produk", "Kategori", "Pengrajin", "Harga", "Stok Nimbun", "Terjual", "Prioritas"]],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.markdown("#### Boks Pilih Produk untuk Diskon Besar-Besaran")
+            candidates = priority_df["Produk"].tolist()
+            default_picks = priority_df[priority_df["Prioritas"] == "Wajib Sell"]["Produk"].tolist()
+            picked_items = st.multiselect(
+                "Pilih produk prioritas (bisa lebih dari satu)",
+                options=candidates,
+                default=default_picks,
+                key="bulk_sell_picks",
+            )
+            b1, b2 = st.columns([1.2, 1.4])
+            with b1:
+                bulk_pct = st.selectbox("Diskon Besar (%)", [20, 30, 40, 50], index=1, key="bulk_sell_pct")
+            with b2:
+                if st.button("Terapkan Diskon ke Pilihan", type="primary", use_container_width=True, key="apply_bulk_sell"):
+                    for p_name in picked_items:
+                        controls["fabric_discounts"][p_name] = {
+                            "active": True,
+                            "type": "percent",
+                            "value": int(bulk_pct),
+                        }
+                    save_kaine_controls(controls)
+                    st.success(f"Diskon {bulk_pct}% diterapkan ke {len(picked_items)} produk pilihan.")
+                    st.rerun()
+        else:
+            st.info("Belum ada data stok nimbun atau produk untuk diurutkan.")
