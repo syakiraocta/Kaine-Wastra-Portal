@@ -33,7 +33,7 @@ Kainé lahir dari gagasan untuk menghadirkan wastra dan karya kriya tekstil Indo
 
 ## Struktur Direktori
 
-├── app.py
+<pre><code>├── app.py
 ├── utils.py
 ├── order_store.py
 ├── Kaine_katalog.xlsx
@@ -52,14 +52,14 @@ Kainé lahir dari gagasan untuk menghadirkan wastra dan karya kriya tekstil Indo
 ├── Home Decor/
 ├── Man/
 ├── Packaging/
-└── Women/
+└── Women/</code></pre>
 
 ---
 
 ## Menjalankan Secara Lokal
 
-pip install -r requirements.txt
-streamlit run app.py
+<pre><code>pip install -r requirements.txt
+streamlit run app.py</code></pre>
 
 ---
 
