@@ -22,6 +22,8 @@ CACHE_DIR = os.path.join(".kaine_cache", "carts")
 GUEST_FALLBACK_PATH = os.path.join(CACHE_DIR, "guest_default.json")
 PAYMENT_STATUS_DIR = os.path.join(".kaine_cache", "payments")
 ORDERS_ARCHIVE_DIR = os.path.join(".kaine_cache", "orders")
+CONTROLS_FILE = os.path.join(".kaine_cache", "kaine_controls.json")
+
 QRIS_IMAGE_CANDIDATES = [
     os.path.join("assets", "qris_kaine.png"),
     os.path.join("assets", "qris_kaine.jpg"),
@@ -81,6 +83,22 @@ def parse_number(val, default: float = 0.0) -> float:
         return default
 
 
+def load_kaine_controls() -> dict:
+    default = {"hoard_stock": {}, "fabric_discounts": {}}
+    if not os.path.exists(CONTROLS_FILE):
+        return default
+    try:
+        with open(CONTROLS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data.setdefault("hoard_stock", {})
+            data.setdefault("fabric_discounts", {})
+            return data
+    except Exception:
+        pass
+    return default
+
+
 def get_admin_wa_number() -> str:
     raw = ""
     try:
@@ -129,7 +147,25 @@ def validate_phone_id(raw_phone: str) -> tuple[bool, str, str]:
     return True, normalized, ""
 
 
-def compute_discount(subtotal: int, code: str) -> tuple[int, str]:
+def compute_fabric_item_discount(nama: str, line_total: int, controls: dict) -> tuple[int, str]:
+    discounts = controls.get("fabric_discounts") or {}
+    cfg = discounts.get(nama)
+    if not isinstance(cfg, dict) or not cfg.get("active") or line_total <= 0:
+        return 0, ""
+    dtype = clean_cell(cfg.get("type")).lower()
+    val = int(parse_number(cfg.get("value"), 0))
+    if val <= 0:
+        return 0, ""
+    if dtype == "percent":
+        disc = int(round(line_total * (min(val, 100) / 100.0)))
+        label = f"Diskon Kain {min(val, 100)}%"
+    else:
+        disc = min(val, line_total)
+        label = f"Potongan Kain {format_rupiah(disc)}"
+    return max(0, disc), label
+
+
+def compute_promo_discount(subtotal: int, code: str) -> tuple[int, str]:
     norm = clean_cell(code).upper()
     if not norm or subtotal <= 0:
         return 0, ""
@@ -155,11 +191,12 @@ def build_wa_url(order_data: dict) -> str:
         f"No. WA: {order_data['buyer_phone']}",
         f"Metode: {order_data['method']}",
     ]
+    if order_data.get("fabric_discount_total", 0) > 0:
+        lines.append(f"Diskon Kain: -{format_rupiah(order_data['fabric_discount_total'])}")
     if order_data.get("promo_label"):
-        lines.append(f"Promo: {order_data['promo_label']} (-{format_rupiah(order_data.get('discount_amount', 0))})")
+        lines.append(f"Promo: {order_data['promo_label']} (-{format_rupiah(order_data.get('promo_discount_amount', 0))})")
     lines.append(f"Total Bayar: {format_rupiah(order_data['grand_total'])}")
-    msg = "\n".join(lines)
-    return f"https://wa.me/{wa_target}?text={quote(msg)}"
+    return f"https://wa.me/{wa_target}?text={quote(chr(10).join(lines))}"
 
 
 def find_qris_image_path() -> str:
@@ -433,6 +470,9 @@ restore_cart_if_lost()
 cart = st.session_state.setdefault("cart", {})
 gift_addons = st.session_state.setdefault("gift_addons", {})
 store_notes = st.session_state.setdefault("store_notes", {})
+controls = load_kaine_controls()
+hoard_map = controls.get("hoard_stock") or {}
+
 if cart:
     save_cart_persistence(sync_guest_fallback=True)
 
@@ -486,6 +526,8 @@ for key, item in cart.items():
 keys_to_delete = []
 selected_stores_for_gift = []
 grand_total_products = 0
+fabric_discount_total = 0
+hoard_warnings = []
 selected_order_blocks = []
 state_mutated = False
 
@@ -518,10 +560,20 @@ for toko, entries in grouped_stores.items():
             is_sel = bool(item.get("selected", True))
             line_total = qty * harga
 
+            hoard_buffer = int(parse_number(hoard_map.get(nama), 0))
+            item_disc, item_disc_label = compute_fabric_item_discount(nama, line_total, controls)
+            net_line_total = max(0, line_total - item_disc)
+
             if is_sel:
-                store_subtotal += line_total
-                checked_lines.append(f"- {nama} ({ukuran}) x{qty} = {format_rupiah(line_total)}")
-                checked_items.append({"sku": str(key), "nama": nama, "kategori": kat, "ukuran": ukuran, "qty": qty, "harga": harga, "subtotal": line_total})
+                store_subtotal += net_line_total
+                fabric_discount_total += item_disc
+                if hoard_buffer > 0 and qty > hoard_buffer:
+                    hoard_warnings.append(f"{nama}: qty {qty} melebihi batas stok nimbun internal ({hoard_buffer}).")
+                checked_lines.append(f"- {nama} ({ukuran}) x{qty} = {format_rupiah(net_line_total)}")
+                checked_items.append({
+                    "sku": str(key), "nama": nama, "kategori": kat, "ukuran": ukuran,
+                    "qty": qty, "harga": harga, "diskon_kain": item_disc, "subtotal": net_line_total,
+                })
 
             c_chk, c_img, c_info, c_qty, c_sub, c_del = st.columns([0.5, 1.0, 3.3, 1.3, 1.3, 0.7])
             with c_chk:
@@ -536,7 +588,12 @@ for toko, entries in grouped_stores.items():
                     st.image(thumb, use_container_width=True)
             with c_info:
                 st.markdown(f'<div class="item-title">{nama}</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="item-meta">{kat} · Ukuran: {ukuran} · {format_rupiah(harga)}</div>', unsafe_allow_html=True)
+                meta_txt = f"{kat} · Ukuran: {ukuran} · {format_rupiah(harga)}"
+                if item_disc > 0:
+                    meta_txt += f" · *{item_disc_label}*"
+                if hoard_buffer > 0:
+                    meta_txt += f" · Buffer nimbun: {hoard_buffer}"
+                st.markdown(f'<div class="item-meta">{meta_txt}</div>', unsafe_allow_html=True)
             with c_qty:
                 new_qty = st.number_input("Qty", min_value=1, max_value=99, value=qty, step=1, key=f"qty_{key}", label_visibility="collapsed")
                 if new_qty != qty:
@@ -544,7 +601,7 @@ for toko, entries in grouped_stores.items():
                     save_cart_persistence()
                     st.rerun()
             with c_sub:
-                st.markdown(f"**{format_rupiah(line_total)}**")
+                st.markdown(f"**{format_rupiah(net_line_total)}**")
             with c_del:
                 if st.button("✕", key=f"del_{key}"):
                     keys_to_delete.append(key)
@@ -567,6 +624,9 @@ for toko, entries in grouped_stores.items():
                 "note": note_val.strip(),
             })
         st.markdown(f"Subtotal terpilih ({toko}): **{format_rupiah(store_subtotal)}**")
+
+if hoard_warnings:
+    st.warning("Catatan Stok Nimbun Internal:\n- " + "\n- ".join(hoard_warnings))
 
 if keys_to_delete:
     for k in keys_to_delete:
@@ -621,9 +681,9 @@ with st.container(border=True):
 if state_mutated:
     save_cart_persistence()
 
-# Checkout + Diskon + WhatsApp
+# Checkout + Diskon Kain + Kode Promo + QRIS/VA + WhatsApp
 st.markdown("### 💳 One Gateway Checkout — Kainé")
-subtotal_before_discount = grand_total_products + total_gift_cost
+subtotal_before_promo = grand_total_products + total_gift_cost
 
 with st.container(border=True):
     if not selected_order_blocks:
@@ -634,7 +694,7 @@ with st.container(border=True):
             buyer_name = st.text_input("Nama Pembeli *", placeholder="Nama lengkap")
             buyer_phone = st.text_input("No. WhatsApp Pembeli *", placeholder="081234567890")
             buyer_addr = st.text_area("Alamat Pengiriman *", placeholder="Jalan, kecamatan, kota/kabupaten, kode pos", height=80)
-            promo_input = st.text_input("Kode Diskon (opsional)", value=st.session_state.get("kaine_promo_code", ""), placeholder="Contoh: KAINE10 atau HEMAT25K")
+            promo_input = st.text_input("Kode Diskon Tambahan (opsional)", value=st.session_state.get("kaine_promo_code", ""), placeholder="Contoh: KAINE10 atau HEMAT25K")
             st.session_state["kaine_promo_code"] = promo_input.strip().upper()
 
             method = st.radio("Metode Pembayaran (via Kainé Gateway) *", ["QRIS (Instan)", "Virtual Account (VA)"], index=None, horizontal=True)
@@ -648,8 +708,8 @@ with st.container(border=True):
             if method == "Virtual Account (VA)":
                 va_bank = st.selectbox("Pilih Bank VA *", ["BCA", "Mandiri", "BNI", "BRI"], index=None, placeholder="Pilih bank VA")
 
-            discount_amount, promo_label = compute_discount(subtotal_before_discount, st.session_state["kaine_promo_code"])
-            grand_total = max(0, subtotal_before_discount - discount_amount)
+            promo_discount, promo_label = compute_promo_discount(subtotal_before_promo, st.session_state["kaine_promo_code"])
+            grand_total = max(0, subtotal_before_promo - promo_discount)
 
             if st.button("Buat Tagihan", type="primary", use_container_width=True):
                 phone_ok, phone_norm, phone_err = validate_phone_id(buyer_phone)
@@ -678,9 +738,10 @@ with st.container(border=True):
                         "va_number": va_num,
                         "products_total": grand_total_products,
                         "gift_total": total_gift_cost,
+                        "fabric_discount_total": fabric_discount_total,
                         "promo_code": st.session_state["kaine_promo_code"],
                         "promo_label": promo_label,
-                        "discount_amount": discount_amount,
+                        "promo_discount_amount": promo_discount,
                         "grand_total": grand_total,
                         "blocks": selected_order_blocks,
                         "gift_lines": gift_lines,
@@ -695,13 +756,15 @@ with st.container(border=True):
                     st.rerun()
 
         with c_sum:
-            discount_amount, promo_label = compute_discount(subtotal_before_discount, st.session_state.get("kaine_promo_code", ""))
-            grand_total = max(0, subtotal_before_discount - discount_amount)
+            promo_discount, promo_label = compute_promo_discount(subtotal_before_promo, st.session_state.get("kaine_promo_code", ""))
+            grand_total = max(0, subtotal_before_promo - promo_discount)
             st.markdown("**Ringkasan Tagihan**")
             st.write(f"• Produk Mitra ({len(selected_order_blocks)} toko): **{format_rupiah(grand_total_products)}**")
             st.write(f"• Add-on Packaging (Kainé): **{format_rupiah(total_gift_cost)}**")
-            if discount_amount > 0:
-                st.write(f"• Diskon ({promo_label}): **-{format_rupiah(discount_amount)}**")
+            if fabric_discount_total > 0:
+                st.write(f"• Diskon Kain (Portal Kainé): **-{format_rupiah(fabric_discount_total)}**")
+            if promo_discount > 0:
+                st.write(f"• Kode Promo ({promo_label}): **-{format_rupiah(promo_discount)}**")
             st.markdown(f"### Total Bayar: {format_rupiah(grand_total)}")
 
         order_obj = st.session_state.get("kaine_one_gateway_order")
