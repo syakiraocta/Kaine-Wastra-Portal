@@ -27,6 +27,7 @@ ORDERS_DIR = os.path.join(CACHE_DIR, "orders")
 APPS_FILE = os.path.join(CACHE_DIR, "applications.json")
 CONTROLS_FILE = os.path.join(CACHE_DIR, "kaine_controls.json")
 SEED_MARKER = os.path.join(CACHE_DIR, ".seed_toko_v3.done")
+EXCEL_PATH = "Kaine_Katalog.xlsx"
 os.makedirs(ORDERS_DIR, exist_ok=True)
 os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -49,6 +50,26 @@ CATALOG_STORES_ORDER = [
     "Rupa Tujuh",
     "Omah Malam",
 ]
+
+CATEGORY_TYPE_MAP = {
+    "kain & fabric": "Kain / Wastra",
+    "kain": "Kain / Wastra",
+    "fabric": "Kain / Wastra",
+    "wastra": "Kain / Wastra",
+    "aksesori fashion": "Aksesori",
+    "aksesori": "Aksesori",
+    "accessories": "Aksesori",
+    "home decor": "Home Décor",
+    "home décor": "Home Décor",
+    "homedecor": "Home Décor",
+    "pria (men)": "Busana Pria",
+    "pria": "Busana Pria",
+    "men": "Busana Pria",
+    "wanita (women)": "Busana Wanita",
+    "wanita": "Busana Wanita",
+    "women": "Busana Wanita",
+    "packaging": "Packaging",
+}
 
 FULFILLMENT_STEPS = [
     "Menunggu Konfirmasi",
@@ -253,6 +274,102 @@ def parse_price_int(val) -> int:
     return int(digits) if digits else 0
 
 
+def format_product_type_label(kategori: str, nama: str = "") -> str:
+    key = re.sub(r"\s+", " ", clean_cell(kategori)).lower()
+    if key in CATEGORY_TYPE_MAP:
+        return CATEGORY_TYPE_MAP[key]
+    for k, label in CATEGORY_TYPE_MAP.items():
+        if k in key:
+            return label
+    text = f"{key} {clean_cell(nama).lower()}"
+    if any(w in text for w in ["kain", "fabric", "wastra", "batik", "lurik", "tenun"]):
+        return "Kain / Wastra"
+    if any(w in text for w in ["scarf", "selendang", "pouch", "tas", "dompet", "aksesori"]):
+        return "Aksesori"
+    if any(w in text for w in ["bantal", "taplak", "runner", "dekor", "decor"]):
+        return "Home Décor"
+    if any(w in text for w in ["kemeja", "pria", "men"]):
+        return "Busana Pria"
+    if any(w in text for w in ["blouse", "dress", "wanita", "women"]):
+        return "Busana Wanita"
+    if "packaging" in text or "card" in text or "box" in text:
+        return "Packaging"
+    return clean_cell(kategori) or "Produk Kainé"
+
+
+@st.cache_data
+def load_excel_store_lookup(excel_path: str = EXCEL_PATH) -> dict:
+    lookup = {
+        "name_to_store": {},
+        "sku_to_store": {},
+        "cat_to_stores": {},
+        "store_list": [],
+    }
+    if not os.path.exists(excel_path):
+        return lookup
+    try:
+        xl = pd.ExcelFile(excel_path)
+        for sheet in xl.sheet_names:
+            sub = xl.parse(sheet)
+            if sub.empty:
+                continue
+            name_col = find_column(sub.columns, ["Nama Produk", "Nama", "Produk"])
+            sku_col = find_column(sub.columns, ["Kode Produk", "SKU", "Kode", "ID Produk"])
+            cat_col = find_column(sub.columns, ["Kategori", "Category"])
+            store_col = find_column(
+                sub.columns,
+                ["Toko", "Penjual", "Nama Toko", "Toko / Penjual", "Mitra", "Merchant", "Seller", "Store", "UMKM", "Pengrajin"],
+            )
+            if store_col:
+                for _, r in sub.iterrows():
+                    store_val = clean_cell(r.get(store_col))
+                    if not store_val:
+                        continue
+                    if store_val not in lookup["store_list"]:
+                        lookup["store_list"].append(store_val)
+                    if name_col:
+                        n_val = clean_cell(r.get(name_col))
+                        if n_val:
+                            lookup["name_to_store"][n_val.lower()] = store_val
+                    if sku_col:
+                        s_val = clean_cell(r.get(sku_col))
+                        if s_val:
+                            lookup["sku_to_store"][s_val] = store_val
+                    if cat_col:
+                        c_val = clean_cell(r.get(cat_col))
+                        if c_val:
+                            lst = lookup["cat_to_stores"].setdefault(c_val.lower(), [])
+                            if store_val not in lst:
+                                lst.append(store_val)
+    except Exception:
+        pass
+    return lookup
+
+
+def resolve_synced_store(
+    nama: str,
+    kategori: str,
+    row_store: str,
+    lookup: dict,
+    sku: str = "",
+) -> str:
+    if "packaging" in (kategori or "").lower():
+        return "Kainé"
+    cleaned_row = clean_cell(row_store)
+    if cleaned_row and norm_store(cleaned_row) != "belum terdata":
+        return cleaned_row
+    if nama and nama.lower() in lookup.get("name_to_store", {}):
+        return lookup["name_to_store"][nama.lower()]
+    if sku and sku in lookup.get("sku_to_store", {}):
+        return lookup["sku_to_store"][sku]
+    cat_stores = lookup.get("cat_to_stores", {}).get((kategori or "").lower(), [])
+    if cat_stores:
+        return cat_stores[0]
+    if "fabric" in (kategori or "").lower() or "kain" in (kategori or "").lower():
+        return "Jlamprang Atelier"
+    return "Kainé"
+
+
 def load_applications() -> list:
     if not os.path.exists(APPS_FILE):
         save_applications(SEED_APPLICATIONS)
@@ -352,7 +469,8 @@ def on_order_status_change(order: dict, widget_key: str):
 
 
 def get_registered_partners(orders: list | None = None, apps: list | None = None) -> list:
-    partners = set(CATALOG_STORES_ORDER)
+    lookup = load_excel_store_lookup()
+    partners = set(CATALOG_STORES_ORDER) | set(lookup.get("store_list") or [])
     df = load_catalog()
     if not df.empty:
         col_toko = find_column(
@@ -373,7 +491,12 @@ def get_registered_partners(orders: list | None = None, apps: list | None = None
 
     for o in (orders or []):
         for it in (o.get("items") or []):
-            s = clean_cell(it.get("toko"))
+            s = resolve_synced_store(
+                nama=clean_cell(it.get("nama")),
+                kategori=clean_cell(it.get("kategori")),
+                row_store=clean_cell(it.get("toko")),
+                lookup=lookup,
+            )
             if s and norm_store(s) != "kainé":
                 partners.add(s)
 
@@ -382,16 +505,18 @@ def get_registered_partners(orders: list | None = None, apps: list | None = None
 
 
 def build_product_sales_df(orders: list, store_filter: str | None = None) -> pd.DataFrame:
+    lookup = load_excel_store_lookup()
     agg = {}
     target_store = norm_store(store_filter) if store_filter else None
     for o in orders:
         if o.get("status") == "Ditolak":
             continue
         for it in (o.get("items") or []):
-            toko = clean_cell(it.get("toko")) or "Kainé"
+            nama = it.get("nama") or "Produk Kainé"
+            kat = clean_cell(it.get("kategori")) or "Kainé"
+            toko = resolve_synced_store(nama, kat, clean_cell(it.get("toko")), lookup)
             if target_store and norm_store(toko) != target_store:
                 continue
-            nama = it.get("nama") or "Produk Kainé"
             qty = int(it.get("qty", 1) or 1)
             harga = int(it.get("harga", 0) or 0)
             key = (nama, toko)
@@ -404,13 +529,16 @@ def build_product_sales_df(orders: list, store_filter: str | None = None) -> pd.
 
 
 def build_partner_sales_df(orders: list) -> pd.DataFrame:
+    lookup = load_excel_store_lookup()
     agg = {}
     for o in orders:
         if o.get("status") == "Ditolak":
             continue
         seen_stores = set()
         for it in (o.get("items") or []):
-            toko = clean_cell(it.get("toko")) or "Kainé"
+            nama = clean_cell(it.get("nama"))
+            kat = clean_cell(it.get("kategori")) or "Kainé"
+            toko = resolve_synced_store(nama, kat, clean_cell(it.get("toko")), lookup)
             qty = int(it.get("qty", 1) or 1)
             harga = int(it.get("harga", 0) or 0)
             entry = agg.setdefault(
@@ -584,6 +712,7 @@ elif view == "mitra_dash":
 
     toko_aktif = session_mitra["toko"]
     toko_key = norm_store(toko_aktif)
+    lookup = load_excel_store_lookup()
     top_l, top_r = st.columns([5, 1.4], vertical_alignment="center")
     with top_l:
         st.markdown(f"## Dashboard Mitra — {toko_aktif}")
@@ -595,7 +724,13 @@ elif view == "mitra_dash":
             st.rerun()
 
     all_orders = load_orders()
-    toko_orders = [o for o in all_orders if any(norm_store(it.get("toko")) == toko_key for it in (o.get("items") or []))]
+    toko_orders = [
+        o for o in all_orders
+        if any(
+            norm_store(resolve_synced_store(clean_cell(it.get("nama")), clean_cell(it.get("kategori")), clean_cell(it.get("toko")), lookup)) == toko_key
+            for it in (o.get("items") or [])
+        )
+    ]
     toko_sales_df = build_product_sales_df(toko_orders, store_filter=toko_aktif)
     toko_status_df = build_status_df(toko_orders)
 
@@ -603,7 +738,8 @@ elif view == "mitra_dash":
     total_toko = sum(
         int(it.get("harga", 0)) * int(it.get("qty", 1))
         for o in toko_orders if o.get("status") != "Ditolak"
-        for it in (o.get("items") or []) if norm_store(it.get("toko")) == toko_key
+        for it in (o.get("items") or [])
+        if norm_store(resolve_synced_store(clean_cell(it.get("nama")), clean_cell(it.get("kategori")), clean_cell(it.get("toko")), lookup)) == toko_key
     )
     m1, m2, m3 = st.columns(3)
     m1.metric("Pesanan Masuk", len(toko_orders))
@@ -648,7 +784,8 @@ elif view == "mitra_dash":
                 with st.container(border=True):
                     st.markdown(f"**{oid}** · {o.get('buyer_name', 'Pembeli')} · Status: `{cur_status}`")
                     for it in (o.get("items") or []):
-                        if norm_store(it.get("toko")) == toko_key:
+                        s_toko = resolve_synced_store(clean_cell(it.get("nama")), clean_cell(it.get("kategori")), clean_cell(it.get("toko")), lookup)
+                        if norm_store(s_toko) == toko_key:
                             st.write(f"• {it.get('nama')} × {it.get('qty', 1)} — {format_rupiah(it.get('harga', 0))}")
                     if cur_status == "Menunggu Konfirmasi":
                         k1, k2 = st.columns(2)
@@ -703,6 +840,7 @@ elif view == "admin_dash":
     orders = load_orders()
     apps = load_applications()
     controls = load_kaine_controls()
+    lookup = load_excel_store_lookup()
     registered_partners = get_registered_partners(orders=orders, apps=apps)
 
     sales_df = build_product_sales_df(orders)
@@ -782,6 +920,7 @@ elif view == "admin_dash":
         st.markdown("### Pengaturan Stok Nimbun & Diskon Kain (Internal Kainé)")
         df_cat = load_catalog()
         name_col = find_column(df_cat.columns, ["Nama Produk", "Nama", "Produk"]) if not df_cat.empty else None
+        sku_col = find_column(df_cat.columns, ["Kode Produk", "SKU", "Kode", "ID Produk"]) if not df_cat.empty else None
         toko_col = find_column(df_cat.columns, ["Toko", "Nama Toko", "Penjual", "Mitra", "Pengrajin"]) if not df_cat.empty else None
         harga_col = find_column(df_cat.columns, ["Harga (Rp)", "Harga", "Price"]) if not df_cat.empty else None
         kat_col = find_column(df_cat.columns, ["Kategori", "Category"]) if not df_cat.empty else None
@@ -792,10 +931,14 @@ elif view == "admin_dash":
                 nama_p = clean_cell(r.get(name_col))
                 if not nama_p:
                     continue
+                kat_raw = clean_cell(r.get(kat_col)) if kat_col else "Kainé"
+                sku_raw = clean_cell(r.get(sku_col)) if sku_col else ""
+                row_store = clean_cell(r.get(toko_col)) if toko_col else ""
                 catalog_rows[nama_p] = {
                     "Produk": nama_p,
-                    "Kategori": clean_cell(r.get(kat_col)) if kat_col else "Kainé",
-                    "Pengrajin": clean_cell(r.get(toko_col)) if toko_col else "Kainé",
+                    "Kategori": kat_raw or "Kainé",
+                    "Jenis Produk": format_product_type_label(kat_raw, nama_p),
+                    "Pengrajin": resolve_synced_store(nama_p, kat_raw, row_store, lookup, sku=sku_raw),
                     "Harga": parse_price_int(r.get(harga_col)) if harga_col else 0,
                 }
 
@@ -806,20 +949,25 @@ elif view == "admin_dash":
                 if not nama_i:
                     continue
                 sales_map[nama_i] = sales_map.get(nama_i, 0) + int(it.get("qty", 1) or 1)
+                kat_i = clean_cell(it.get("kategori")) or "Kainé"
                 catalog_rows.setdefault(nama_i, {
                     "Produk": nama_i,
-                    "Kategori": clean_cell(it.get("kategori")) or "Kainé",
-                    "Pengrajin": clean_cell(it.get("toko")) or "Kainé",
+                    "Kategori": kat_i,
+                    "Jenis Produk": format_product_type_label(kat_i, nama_i),
+                    "Pengrajin": resolve_synced_store(nama_i, kat_i, clean_cell(it.get("toko")), lookup),
                     "Harga": parse_price_int(it.get("harga")),
                 })
 
         hoard_dict = controls.get("hoard_stock") or {}
         for nama_h, stok_h in hoard_dict.items():
             if int(stok_h or 0) > 0:
+                meta_h = catalog_rows.get(nama_h, {})
+                kat_h = meta_h.get("Kategori") or "Kainé"
                 catalog_rows.setdefault(nama_h, {
                     "Produk": nama_h,
-                    "Kategori": "Kainé",
-                    "Pengrajin": "Kainé",
+                    "Kategori": kat_h,
+                    "Jenis Produk": format_product_type_label(kat_h, nama_h),
+                    "Pengrajin": resolve_synced_store(nama_h, kat_h, "", lookup),
                     "Harga": 0,
                 })
 
@@ -856,13 +1004,15 @@ elif view == "admin_dash":
         disc_dict = controls.get("fabric_discounts") or {}
         all_keys = sorted(set(hoard_dict.keys()) | set(disc_dict.keys()))
         rows = []
-        for k in all_keys:
+        for idx_k, k in enumerate(all_keys, start=1):
             d = disc_dict.get(k, {})
             meta = catalog_rows.get(k, {})
+            kat_k = meta.get("Kategori", "Kainé")
             rows.append({
-                "Produk / Kain": k,
-                "Kategori": meta.get("Kategori", "Kainé"),
-                "Pengrajin": meta.get("Pengrajin", "Kainé"),
+                "No": idx_k,
+                "Produk": k,
+                "Jenis Produk": meta.get("Jenis Produk", format_product_type_label(kat_k, k)),
+                "Pengrajin": resolve_synced_store(k, kat_k, meta.get("Pengrajin", ""), lookup),
                 "Harga": format_rupiah(meta.get("Harga", 0)),
                 "Stok Nimbun": int(hoard_dict.get(k, 0) or 0),
                 "Diskon Aktif": "Ya" if d.get("active") else "Tidak",
@@ -875,7 +1025,11 @@ elif view == "admin_dash":
             st.caption("Belum ada pengaturan produk yang disimpan.")
 
         st.markdown("---")
-        st.markdown("### Antrean Prioritas Stok Nimbun (Target Diskon Besar)")
+        hdr_p, opt_p = st.columns([3.5, 1.5], vertical_alignment="center")
+        with hdr_p:
+            st.markdown("### Antrean Prioritas Stok Nimbun (Target Diskon Besar)")
+        with opt_p:
+            max_focus_items = st.selectbox("Batas Item Fokus", [3, 5], index=1, key="hoard_focus_limit")
 
         priority_list = []
         for nama_p, info in catalog_rows.items():
@@ -890,9 +1044,8 @@ elif view == "admin_dash":
             priority_list.append({
                 "No": 0,
                 "Produk": info["Produk"],
-                "Kategori": info["Kategori"],
+                "Jenis Produk": info["Jenis Produk"],
                 "Pengrajin": info["Pengrajin"],
-                "Harga_raw": info["Harga"],
                 "Harga": format_rupiah(info["Harga"]),
                 "Stok Nimbun": stok_nimbun,
                 "Terjual": terjual,
@@ -906,21 +1059,22 @@ elif view == "admin_dash":
             priority_df = (
                 priority_df.sort_values(by=["_r", "Stok Nimbun", "Terjual"], ascending=[True, False, True])
                 .drop(columns=["_r"])
+                .head(int(max_focus_items))
                 .reset_index(drop=True)
             )
             priority_df["No"] = priority_df.index + 1
 
             st.dataframe(
-                priority_df[["No", "Produk", "Kategori", "Pengrajin", "Harga", "Stok Nimbun", "Terjual", "Prioritas"]],
+                priority_df[["No", "Produk", "Jenis Produk", "Pengrajin", "Harga", "Stok Nimbun", "Terjual", "Prioritas"]],
                 use_container_width=True,
                 hide_index=True,
             )
 
             st.markdown("#### Boks Pilih Produk untuk Diskon Besar-Besaran")
             candidates = priority_df["Produk"].tolist()
-            default_picks = priority_df[priority_df["Prioritas"] == "Wajib Sell"]["Produk"].tolist()
+            default_picks = priority_df[priority_df["Prioritas"] == "Wajib Sell"]["Produk"].tolist()[: int(max_focus_items)]
             picked_items = st.multiselect(
-                "Pilih produk prioritas (bisa lebih dari satu)",
+                "Pilih produk prioritas (maksimal 3–5 item fokus)",
                 options=candidates,
                 default=default_picks,
                 key="bulk_sell_picks",
