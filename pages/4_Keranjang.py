@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 from datetime import datetime
+from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
@@ -17,7 +18,6 @@ from utils import (
     render_kaine_header,
 )
 
-ADMIN_WA_NUMBER = "000000000000"
 CACHE_DIR = os.path.join(".kaine_cache", "carts")
 GUEST_FALLBACK_PATH = os.path.join(CACHE_DIR, "guest_default.json")
 PAYMENT_STATUS_DIR = os.path.join(".kaine_cache", "payments")
@@ -32,6 +32,11 @@ QRIS_PAYLOAD_CANDIDATES = [
     os.path.join("assets", "qris_payload.txt"),
     "qris_payload.txt",
 ]
+
+PROMO_CODES = {
+    "KAINE10": {"type": "percent", "value": 10, "label": "Diskon 10%"},
+    "HEMAT25K": {"type": "fixed", "value": 25000, "label": "Potongan Rp25.000"},
+}
 
 try:
     import qrcode
@@ -76,10 +81,28 @@ def parse_number(val, default: float = 0.0) -> float:
         return default
 
 
+def get_admin_wa_number() -> str:
+    raw = ""
+    try:
+        raw = st.secrets.get("WHATSAPP_PHONE", "")
+    except Exception:
+        raw = ""
+    if not raw:
+        raw = os.environ.get("WHATSAPP_PHONE", "")
+    digits = re.sub(r"\D", "", clean_cell(raw))
+    if digits.startswith("0"):
+        digits = "62" + digits[1:]
+    elif digits.startswith("8"):
+        digits = "62" + digits
+    if not digits.startswith("62") or not (10 <= len(digits) <= 15) or set(digits) == {"0"}:
+        return ""
+    return digits
+
+
 def normalize_wa_number(raw_number) -> str:
     digits = re.sub(r"\D", "", clean_cell(raw_number))
     if not digits:
-        return ADMIN_WA_NUMBER
+        return get_admin_wa_number()
     if digits.startswith("0"):
         digits = "62" + digits[1:]
     elif digits.startswith("8"):
@@ -88,7 +111,6 @@ def normalize_wa_number(raw_number) -> str:
 
 
 def validate_phone_id(raw_phone: str) -> tuple[bool, str, str]:
-    """Validasi nomor HP/WA Indonesia. Return (is_valid, normalized_digits, error_msg)."""
     cleaned = re.sub(r"[\s\-().]", "", clean_cell(raw_phone))
     if not cleaned:
         return False, "", "Nomor WhatsApp wajib diisi."
@@ -105,6 +127,39 @@ def validate_phone_id(raw_phone: str) -> tuple[bool, str, str]:
     if not normalized.startswith("628") or not (10 <= len(normalized) <= 15):
         return False, "", "Masukkan nomor HP/WA valid (contoh: 081234567890 atau 6281234567890)."
     return True, normalized, ""
+
+
+def compute_discount(subtotal: int, code: str) -> tuple[int, str]:
+    norm = clean_cell(code).upper()
+    if not norm or subtotal <= 0:
+        return 0, ""
+    promo = PROMO_CODES.get(norm)
+    if not promo:
+        return 0, ""
+    if promo["type"] == "percent":
+        disc = int(round(subtotal * (promo["value"] / 100.0)))
+    else:
+        disc = int(promo["value"])
+    disc = max(0, min(disc, subtotal))
+    return disc, f"{norm} ({promo['label']})"
+
+
+def build_wa_url(order_data: dict) -> str:
+    wa_target = get_admin_wa_number()
+    if not wa_target:
+        return ""
+    lines = [
+        "Halo Kainé, saya mau konfirmasi pesanan:",
+        f"Order ID: {order_data['order_id']}",
+        f"Nama: {order_data['buyer_name']}",
+        f"No. WA: {order_data['buyer_phone']}",
+        f"Metode: {order_data['method']}",
+    ]
+    if order_data.get("promo_label"):
+        lines.append(f"Promo: {order_data['promo_label']} (-{format_rupiah(order_data.get('discount_amount', 0))})")
+    lines.append(f"Total Bayar: {format_rupiah(order_data['grand_total'])}")
+    msg = "\n".join(lines)
+    return f"https://wa.me/{wa_target}?text={quote(msg)}"
 
 
 def find_qris_image_path() -> str:
@@ -148,25 +203,16 @@ def make_qr_png_bytes(payload: str) -> bytes | None:
     return buf.getvalue()
 
 
-def render_qris_widget(
-    qris_img_path: str,
-    static_payload: str,
-    fallback_text: str,
-    order_id: str,
-    nominal_str: str,
-):
+def render_qris_widget(qris_img_path: str, static_payload: str, fallback_text: str, order_id: str, nominal_str: str):
     if qris_img_path:
         st.image(qris_img_path, caption="QRIS Merchant Kainé", use_container_width=True)
         return
-
     if static_payload and HAS_QRCODE:
         st.image(make_qr_png_bytes(static_payload), caption="QRIS Statis Kainé", use_container_width=True)
         return
-
     if HAS_QRCODE:
         st.image(make_qr_png_bytes(fallback_text), caption="QR Tagihan Kainé", use_container_width=True)
         return
-
     qr_text = static_payload or fallback_text
     safe_text = json.dumps(qr_text)
     safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", order_id)
@@ -174,18 +220,13 @@ def render_qris_widget(
         f"""
         <div style="display:flex;flex-direction:column;align-items:center;background:#FAF7F2;padding:10px;border:1px solid #E5D9CC;border-radius:10px;">
             <div id="qr_{safe_id}"></div>
-            <div style="font-family:'DM Sans',sans-serif;font-size:11px;color:#5C4B40;margin-top:6px;">
-                {nominal_str}
-            </div>
+            <div style="font-family:'DM Sans',sans-serif;font-size:11px;color:#5C4B40;margin-top:6px;">{nominal_str}</div>
         </div>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
         <script>
             new QRCode(document.getElementById("qr_{safe_id}"), {{
-                text: {safe_text},
-                width: 156,
-                height: 156,
-                colorDark: "#241812",
-                colorLight: "#FAF7F2",
+                text: {safe_text}, width: 156, height: 156,
+                colorDark: "#241812", colorLight: "#FAF7F2",
                 correctLevel: QRCode.CorrectLevel.M
             }});
         </script>
@@ -199,19 +240,13 @@ def trigger_scroll_to_payment(nonce: str):
         f"""
         <script>
             (function() {{
-                const nonce = {json.dumps(nonce)};
                 const doc = window.parent ? window.parent.document : document;
                 let attempts = 0;
                 const tryScroll = () => {{
                     attempts += 1;
                     const el = doc.getElementById("kaine-payment-box");
-                    if (el) {{
-                        el.scrollIntoView({{ behavior: "smooth", block: "start" }});
-                        return;
-                    }}
-                    if (attempts < 12) {{
-                        setTimeout(tryScroll, 80);
-                    }}
+                    if (el) {{ el.scrollIntoView({{ behavior: "smooth", block: "start" }}); return; }}
+                    if (attempts < 12) setTimeout(tryScroll, 80);
                 }};
                 setTimeout(tryScroll, 60);
             }})();
@@ -250,15 +285,13 @@ def archive_paid_order(order_data: dict):
     record = dict(order_data)
     record["status"] = "Tagihan Sudah Dibayar"
     record["paid_at"] = datetime.now().strftime("%d %b %Y %H:%M:%S")
-
-    fulfillment = {}
-    for b in (record.get("blocks") or []):
-        toko_name = clean_cell(b.get("toko")) or "Kainé"
-        fulfillment[toko_name] = "Menunggu Koordinasi"
+    fulfillment = {
+        (clean_cell(b.get("toko")) or "Kainé"): "Menunggu Koordinasi"
+        for b in (record.get("blocks") or [])
+    }
     if record.get("gift_lines") or record.get("gift_items"):
         fulfillment["Packaging Kainé"] = "Menunggu Koordinasi"
     record["fulfillment"] = fulfillment
-
     try:
         with open(os.path.join(ORDERS_ARCHIVE_DIR, f"{safe_id}.json"), "w", encoding="utf-8") as f:
             json.dump(record, f, ensure_ascii=False, indent=2)
@@ -276,20 +309,16 @@ def poll_gateway_payment_status(order_id: str) -> dict | None:
         if not isinstance(data, dict):
             return None
         raw_status = clean_cell(data.get("status")).lower()
-        if raw_status in ("paid", "settlement", "capture", "success", "lunas", "tagihan sudah dibayar", "transaksi berhasil"):
-            data["normalized_status"] = "Tagihan Sudah Dibayar"
-            data["is_paid"] = True
-        else:
-            data["normalized_status"] = clean_cell(data.get("status")) or "Menunggu Pembayaran"
-            data["is_paid"] = False
+        is_paid = raw_status in ("paid", "settlement", "capture", "success", "lunas", "tagihan sudah dibayar", "transaksi berhasil")
+        data["normalized_status"] = "Tagihan Sudah Dibayar" if is_paid else (clean_cell(data.get("status")) or "Menunggu Pembayaran")
+        data["is_paid"] = is_paid
         return data
     except Exception:
         return None
 
 
 def get_session_cache_path() -> str:
-    sid = clean_cell(st.query_params.get("sid"))
-    sid = re.sub(r"[^a-zA-Z0-9_-]", "", sid)
+    sid = re.sub(r"[^a-zA-Z0-9_-]", "", clean_cell(st.query_params.get("sid")))
     if not sid:
         sid = st.session_state.get("_kaine_sid") or uuid.uuid4().hex[:12]
         st.session_state["_kaine_sid"] = sid
@@ -325,6 +354,7 @@ def save_cart_persistence(sync_guest_fallback: bool = True):
         "cart": st.session_state.get("cart", {}),
         "gift_addons": st.session_state.get("gift_addons", {}),
         "store_notes": st.session_state.get("store_notes", {}),
+        "promo_code": st.session_state.get("kaine_promo_code", ""),
         "order": st.session_state.get("kaine_one_gateway_order"),
     }
     st.session_state["_cart_backup"] = snapshot
@@ -341,21 +371,20 @@ def save_cart_persistence(sync_guest_fallback: bool = True):
 def restore_cart_if_lost():
     if st.session_state.pop("_kaine_cart_cleared_after_payment", False):
         return
-
     cart_val = st.session_state.get("cart")
     if isinstance(cart_val, dict) and len(cart_val) > 0:
         return
-
     backup = st.session_state.get("_cart_backup")
     if not isinstance(backup, dict) or not backup.get("cart"):
         backup = load_disk_cart_backup()
-
     if isinstance(backup, dict) and isinstance(backup.get("cart"), dict) and backup["cart"]:
         st.session_state["cart"] = backup["cart"]
         if isinstance(backup.get("gift_addons"), dict):
             st.session_state["gift_addons"] = backup["gift_addons"]
         if isinstance(backup.get("store_notes"), dict):
             st.session_state["store_notes"] = backup["store_notes"]
+        if isinstance(backup.get("promo_code"), str):
+            st.session_state["kaine_promo_code"] = backup["promo_code"]
         if isinstance(backup.get("order"), dict):
             st.session_state["kaine_one_gateway_order"] = backup["order"]
 
@@ -376,19 +405,15 @@ def get_packaging_options(df: pd.DataFrame) -> list[dict]:
         name_col = next((c for c in df.columns if "nama" in c.lower()), None)
         price_col = next((c for c in df.columns if "harga" in c.lower()), None)
         sku_col = next((c for c in df.columns if "kode" in c.lower() or "sku" in c.lower()), None)
-
         if cat_col and name_col:
             for i, row in df.iterrows():
                 kat = clean_cell(row.get(cat_col)).lower()
                 nama = clean_cell(row.get(name_col))
-                if "packaging" not in kat:
-                    continue
-                if any(k in nama.lower() for k in ["thank you", "care card", "care guide", "dalam proses"]):
+                if "packaging" not in kat or any(k in nama.lower() for k in ["thank you", "care card", "care guide", "dalam proses"]):
                     continue
                 harga = int(parse_number(row.get(price_col), 0)) if price_col else 0
                 sku = clean_cell(row.get(sku_col)) if sku_col else f"PKG_{i}"
                 options.append({"sku": sku, "nama": nama, "penyedia": "Kainé", "harga": harga})
-
     if not options:
         options = [
             {"sku": "PKG_FUROSHIKI", "nama": "Kain Bungkus Furoshiki (Natural Dye)", "penyedia": "Kainé", "harga": 30000},
@@ -405,22 +430,9 @@ def generate_va_number(bank: str, order_id: str) -> str:
 
 
 restore_cart_if_lost()
-
 cart = st.session_state.setdefault("cart", {})
-if not isinstance(cart, dict):
-    cart = {}
-    st.session_state["cart"] = cart
-
 gift_addons = st.session_state.setdefault("gift_addons", {})
-if not isinstance(gift_addons, dict):
-    gift_addons = {}
-    st.session_state["gift_addons"] = gift_addons
-
 store_notes = st.session_state.setdefault("store_notes", {})
-if not isinstance(store_notes, dict):
-    store_notes = {}
-    st.session_state["store_notes"] = store_notes
-
 if cart:
     save_cart_persistence(sync_guest_fallback=True)
 
@@ -444,9 +456,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Header 2-bar konsisten (tanpa tombol Penjual di interface guest; Keranjang aktif = cokelat tua)
 render_kaine_header(active_page="keranjang", show_portal_button=True, show_subnav=True)
-
 st.markdown('<div class="page-title">Keranjang Belanja</div>', unsafe_allow_html=True)
 
 last_paid_notice = st.session_state.pop("_kaine_last_paid_notice", None)
@@ -454,8 +464,7 @@ if isinstance(last_paid_notice, dict):
     st.markdown(
         f'<div class="paid-banner"><strong>Transaksi Berhasil — Tagihan Sudah Dibayar</strong><br>'
         f'Order ID: <code>{last_paid_notice.get("order_id", "-")}</code> · '
-        f'Total: <strong>{format_rupiah(last_paid_notice.get("grand_total", 0))}</strong>. '
-        f'Pesanan sudah masuk ke arsip &amp; siap dipantau di portal admin/mitra.</div>',
+        f'Total: <strong>{format_rupiah(last_paid_notice.get("grand_total", 0))}</strong>.</div>',
         unsafe_allow_html=True,
     )
 
@@ -512,15 +521,7 @@ for toko, entries in grouped_stores.items():
             if is_sel:
                 store_subtotal += line_total
                 checked_lines.append(f"- {nama} ({ukuran}) x{qty} = {format_rupiah(line_total)}")
-                checked_items.append({
-                    "sku": str(key),
-                    "nama": nama,
-                    "kategori": kat,
-                    "ukuran": ukuran,
-                    "qty": qty,
-                    "harga": harga,
-                    "subtotal": line_total,
-                })
+                checked_items.append({"sku": str(key), "nama": nama, "kategori": kat, "ukuran": ukuran, "qty": qty, "harga": harga, "subtotal": line_total})
 
             c_chk, c_img, c_info, c_qty, c_sub, c_del = st.columns([0.5, 1.0, 3.3, 1.3, 1.3, 0.7])
             with c_chk:
@@ -548,12 +549,7 @@ for toko, entries in grouped_stores.items():
                 if st.button("✕", key=f"del_{key}"):
                     keys_to_delete.append(key)
 
-        note_val = st.text_input(
-            f"Catatan untuk {toko} (opsional)",
-            value=store_notes.get(toko, ""),
-            key=f"note_{toko}",
-            placeholder="Contoh: minta warna dominan gelap / konfirmasi stok",
-        )
+        note_val = st.text_input(f"Catatan untuk {toko} (opsional)", value=store_notes.get(toko, ""), key=f"note_{toko}")
         if store_notes.get(toko, "") != note_val:
             store_notes[toko] = note_val
             state_mutated = True
@@ -570,7 +566,6 @@ for toko, entries in grouped_stores.items():
                 "items": checked_items,
                 "note": note_val.strip(),
             })
-
         st.markdown(f"Subtotal terpilih ({toko}): **{format_rupiah(store_subtotal)}**")
 
 if keys_to_delete:
@@ -579,7 +574,7 @@ if keys_to_delete:
     save_cart_persistence()
     st.rerun()
 
-# Blok Add-on Packaging Kainé
+# Add-on Packaging Kainé
 st.markdown("### 🎁 Add-on Packaging Kainé (Kado & Koordinasi Internal)")
 total_gift_cost = 0
 gift_lines = []
@@ -587,17 +582,7 @@ gift_items = []
 active_gift_stores = []
 
 with st.container(border=True):
-    st.markdown(
-        """
-        <div class="gift-note">
-            <strong>Penyedia Packaging: Kainé</strong><br>
-            Packaging dikelola dan dikoordinasikan internal antara <strong>Admin Kainé</strong> dan toko mitra.
-            Estimasi proses/pengiriman dapat bertambah <strong>±1–2 hari kerja</strong>.
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
+    st.markdown('<div class="gift-note"><strong>Penyedia Packaging: Kainé</strong><br>Estimasi proses/pengiriman dapat bertambah <strong>±1–2 hari kerja</strong>.</div>', unsafe_allow_html=True)
     if not selected_stores_for_gift:
         st.caption("Centang minimal satu item dari toko mitra untuk mengaktifkan add-on kado.")
     else:
@@ -612,105 +597,59 @@ with st.container(border=True):
                 chosen_pkg = st.selectbox("Jenis Packaging (Kainé)", pkg_names, index=default_idx, key=f"gift_pkg_{toko}", disabled=not enabled)
             with col_qty:
                 pkg_qty = st.number_input("Set", min_value=1, max_value=20, value=int(prev.get("qty", 1)), step=1, key=f"gift_qty_{toko}", disabled=not enabled)
-
             pkg_price = pkg_map[chosen_pkg]["harga"] if enabled else 0
             pkg_subtotal = pkg_price * int(pkg_qty) if enabled else 0
-
-            to_txt = prev.get("to", "")
-            from_txt = prev.get("from", "")
-            msg_txt = prev.get("message", "")
-
+            to_txt, from_txt, msg_txt = prev.get("to", ""), prev.get("from", ""), prev.get("message", "")
             if enabled:
                 c_to, c_from, c_msg = st.columns([1.2, 1.2, 2.5])
                 with c_to:
-                    to_txt = st.text_input("Untuk (To)", value=to_txt, key=f"gift_to_{toko}", placeholder="Nama penerima")
+                    to_txt = st.text_input("Untuk (To)", value=to_txt, key=f"gift_to_{toko}")
                 with c_from:
-                    from_txt = st.text_input("Dari (From)", value=from_txt, key=f"gift_from_{toko}", placeholder="Nama pengirim")
+                    from_txt = st.text_input("Dari (From)", value=from_txt, key=f"gift_from_{toko}")
                 with c_msg:
-                    msg_txt = st.text_input("Pesan Kartu Ucapan", value=msg_txt, key=f"gift_msg_{toko}", placeholder="Opsional")
-
+                    msg_txt = st.text_input("Pesan Kartu Ucapan", value=msg_txt, key=f"gift_msg_{toko}")
                 total_gift_cost += pkg_subtotal
                 active_gift_stores.append(toko)
-                gift_lines.append(
-                    f"- {toko}: {chosen_pkg} x{int(pkg_qty)} ({format_rupiah(pkg_subtotal)})"
-                    + (f" [To: {to_txt or '-'} | From: {from_txt or '-'} | Pesan: {msg_txt or '-'}]" if (to_txt or from_txt or msg_txt) else "")
-                )
-                gift_items.append({
-                    "toko": toko,
-                    "penyedia": "Kainé",
-                    "packaging_name": chosen_pkg,
-                    "qty": int(pkg_qty),
-                    "harga": pkg_price,
-                    "subtotal": pkg_subtotal,
-                    "to": to_txt,
-                    "from": from_txt,
-                    "message": msg_txt,
-                })
-
-            new_cfg = {
-                "enabled": enabled,
-                "penyedia": "Kainé",
-                "packaging_name": chosen_pkg,
-                "qty": int(pkg_qty),
-                "harga": pkg_price,
-                "to": to_txt,
-                "from": from_txt,
-                "message": msg_txt,
-            }
+                gift_lines.append(f"- {toko}: {chosen_pkg} x{int(pkg_qty)} ({format_rupiah(pkg_subtotal)})")
+                gift_items.append({"toko": toko, "penyedia": "Kainé", "packaging_name": chosen_pkg, "qty": int(pkg_qty), "harga": pkg_price, "subtotal": pkg_subtotal, "to": to_txt, "from": from_txt, "message": msg_txt})
+            new_cfg = {"enabled": enabled, "penyedia": "Kainé", "packaging_name": chosen_pkg, "qty": int(pkg_qty), "harga": pkg_price, "to": to_txt, "from": from_txt, "message": msg_txt}
             if prev != new_cfg:
                 gift_addons[toko] = new_cfg
                 state_mutated = True
-
         st.markdown(f"Subtotal Add-on Packaging: **{format_rupiah(total_gift_cost)}**")
 
 if state_mutated:
     save_cart_persistence()
 
-# One Gateway Checkout Kainé (QRIS / Virtual Account)
+# Checkout + Diskon + WhatsApp
 st.markdown("### 💳 One Gateway Checkout — Kainé")
-grand_total = grand_total_products + total_gift_cost
+subtotal_before_discount = grand_total_products + total_gift_cost
 
 with st.container(border=True):
     if not selected_order_blocks:
         st.info("Pilih minimal satu item di keranjang untuk melanjutkan checkout satu jalur.")
     else:
         c_form, c_sum = st.columns([1.35, 1.0], gap="large")
-
         with c_form:
             buyer_name = st.text_input("Nama Pembeli *", placeholder="Nama lengkap")
-            buyer_phone = st.text_input(
-                "No. WhatsApp Pembeli *",
-                placeholder="081234567890",
-                help="Wajib angka/nomor HP valid (contoh: 081234567890 atau 6281234567890).",
-            )
+            buyer_phone = st.text_input("No. WhatsApp Pembeli *", placeholder="081234567890")
             buyer_addr = st.text_area("Alamat Pengiriman *", placeholder="Jalan, kecamatan, kota/kabupaten, kode pos", height=80)
+            promo_input = st.text_input("Kode Diskon (opsional)", value=st.session_state.get("kaine_promo_code", ""), placeholder="Contoh: KAINE10 atau HEMAT25K")
+            st.session_state["kaine_promo_code"] = promo_input.strip().upper()
 
-            method = st.radio(
-                "Metode Pembayaran (via Kainé Gateway) *",
-                ["QRIS (Instan)", "Virtual Account (VA)"],
-                index=None,
-                horizontal=True,
-            )
-
+            method = st.radio("Metode Pembayaran (via Kainé Gateway) *", ["QRIS (Instan)", "Virtual Account (VA)"], index=None, horizontal=True)
             existing_order = st.session_state.get("kaine_one_gateway_order")
-            if isinstance(existing_order, dict):
-                if not method or existing_order.get("method") != method:
-                    st.session_state.pop("kaine_one_gateway_order", None)
-                    existing_order = None
-                    save_cart_persistence()
+            if isinstance(existing_order, dict) and (not method or existing_order.get("method") != method):
+                st.session_state.pop("kaine_one_gateway_order", None)
+                existing_order = None
+                save_cart_persistence()
 
             va_bank = None
             if method == "Virtual Account (VA)":
-                va_bank = st.selectbox(
-                    "Pilih Bank VA *",
-                    ["BCA", "Mandiri", "BNI", "BRI"],
-                    index=None,
-                    placeholder="Pilih bank VA",
-                )
-                if isinstance(existing_order, dict) and va_bank and existing_order.get("va_bank") != va_bank:
-                    st.session_state.pop("kaine_one_gateway_order", None)
-                    existing_order = None
-                    save_cart_persistence()
+                va_bank = st.selectbox("Pilih Bank VA *", ["BCA", "Mandiri", "BNI", "BRI"], index=None, placeholder="Pilih bank VA")
+
+            discount_amount, promo_label = compute_discount(subtotal_before_discount, st.session_state["kaine_promo_code"])
+            grand_total = max(0, subtotal_before_discount - discount_amount)
 
             if st.button("Buat Tagihan", type="primary", use_container_width=True):
                 phone_ok, phone_norm, phone_err = validate_phone_id(buyer_phone)
@@ -721,16 +660,13 @@ with st.container(border=True):
                 elif not clean_cell(buyer_addr):
                     st.error("Alamat pengiriman wajib diisi.")
                 elif not method:
-                    st.error("Pilih metode pembayaran (QRIS atau Virtual Account) terlebih dahulu.")
+                    st.error("Pilih metode pembayaran terlebih dahulu.")
                 elif method == "Virtual Account (VA)" and not va_bank:
                     st.error("Pilih bank Virtual Account terlebih dahulu.")
                 else:
                     order_id = f"KNE-{datetime.now().strftime('%y%m%d')}-{uuid.uuid4().hex[:5].upper()}"
                     va_num = generate_va_number(va_bank, order_id) if va_bank else ""
-                    selected_keys = [
-                        k for k, it in cart.items()
-                        if isinstance(it, dict) and bool(it.get("selected", True))
-                    ]
+                    selected_keys = [k for k, it in cart.items() if isinstance(it, dict) and bool(it.get("selected", True))]
                     st.session_state["kaine_one_gateway_order"] = {
                         "order_id": order_id,
                         "created_at": datetime.now().strftime("%d %b %Y %H:%M"),
@@ -742,6 +678,9 @@ with st.container(border=True):
                         "va_number": va_num,
                         "products_total": grand_total_products,
                         "gift_total": total_gift_cost,
+                        "promo_code": st.session_state["kaine_promo_code"],
+                        "promo_label": promo_label,
+                        "discount_amount": discount_amount,
                         "grand_total": grand_total,
                         "blocks": selected_order_blocks,
                         "gift_lines": gift_lines,
@@ -756,99 +695,55 @@ with st.container(border=True):
                     st.rerun()
 
         with c_sum:
+            discount_amount, promo_label = compute_discount(subtotal_before_discount, st.session_state.get("kaine_promo_code", ""))
+            grand_total = max(0, subtotal_before_discount - discount_amount)
             st.markdown("**Ringkasan Tagihan**")
             st.write(f"• Produk Mitra ({len(selected_order_blocks)} toko): **{format_rupiah(grand_total_products)}**")
             st.write(f"• Add-on Packaging (Kainé): **{format_rupiah(total_gift_cost)}**")
+            if discount_amount > 0:
+                st.write(f"• Diskon ({promo_label}): **-{format_rupiah(discount_amount)}**")
             st.markdown(f"### Total Bayar: {format_rupiah(grand_total)}")
-            if active_gift_stores:
-                st.caption("Termasuk koordinasi kado Kainé (est. +1–2 hari kerja).")
 
         order_obj = st.session_state.get("kaine_one_gateway_order")
         if method and isinstance(order_obj, dict) and order_obj.get("method") == method:
             st.markdown('<div id="kaine-payment-box"></div>', unsafe_allow_html=True)
-            scroll_nonce = st.session_state.pop("_scroll_to_payment_nonce", None)
-            if scroll_nonce:
-                trigger_scroll_to_payment(scroll_nonce)
+            if st.session_state.pop("_scroll_to_payment_nonce", None):
+                trigger_scroll_to_payment(uuid.uuid4().hex[:8])
 
-            st.markdown("<hr style='margin: 0.85rem 0; border-color: #E5D9CC;'>", unsafe_allow_html=True)
+            polled = poll_gateway_payment_status(order_obj["order_id"])
+            is_paid = bool(polled and polled.get("is_paid")) or (order_obj.get("status") in ("Tagihan Sudah Dibayar", "Transaksi Berhasil"))
+            qr_fallback_text = f"KAINE|{order_obj['order_id']}|{order_obj['method']}|{order_obj.get('va_number') or 'QRIS'}|{order_obj['grand_total']}"
 
-            qr_fallback_text = (
-                f"KAINE|{order_obj['order_id']}|{order_obj['method']}|"
-                f"{order_obj.get('va_number') or 'QRIS'}|{order_obj['grand_total']}"
-            )
-
-            def _render_payment_panel(order_data: dict):
-                polled = poll_gateway_payment_status(order_data["order_id"])
-                is_paid = bool(polled and polled.get("is_paid")) or (
-                    order_data.get("status") in ("Tagihan Sudah Dibayar", "Transaksi Berhasil")
+            with st.container(border=True):
+                st.markdown(
+                    f'<div class="pay-meta"><strong>Order ID:</strong> <code>{order_obj["order_id"]}</code> · '
+                    f'<strong>Status:</strong> {"Tagihan Sudah Dibayar" if is_paid else "Menunggu Pembayaran"}</div>',
+                    unsafe_allow_html=True,
                 )
+                if order_obj["method"].startswith("QRIS"):
+                    qr_col, info_col = st.columns([1.0, 2.4], gap="medium")
+                    with qr_col:
+                        render_qris_widget(find_qris_image_path(), load_static_qris_payload(), qr_fallback_text, order_obj["order_id"], format_rupiah(order_obj["grand_total"]))
+                    with info_col:
+                        st.write(f"Total tagihan: **{format_rupiah(order_obj['grand_total'])}**")
+                        st.caption("Scan QRIS di atas lalu konfirmasi pembayaran atau chat admin.")
+                else:
+                    st.write(f"Bank VA: **{order_obj['va_bank']}** · No. VA: `{order_obj['va_number']}`")
+                    st.write(f"Total tagihan: **{format_rupiah(order_obj['grand_total'])}**")
 
-                with st.container(border=True):
-                    st.markdown(
-                        f'<div class="pay-meta"><strong>Order ID:</strong> <code>{order_data["order_id"]}</code> · '
-                        f'<strong>Status:</strong> {"Tagihan Sudah Dibayar" if is_paid else "Menunggu Pembayaran"}</div>',
-                        unsafe_allow_html=True,
-                    )
+                wa_url = build_wa_url(order_obj)
+                if wa_url:
+                    st.link_button("Chat WhatsApp Admin Kainé", wa_url, use_container_width=True)
+                else:
+                    st.warning("Nomor WhatsApp admin belum diatur di Streamlit Secrets (`WHATSAPP_PHONE`).")
 
-                    if order_data["method"].startswith("QRIS"):
-                        qris_img_path = find_qris_image_path()
-                        static_payload = load_static_qris_payload()
-                        qr_col, info_col = st.columns([1.0, 2.4], gap="medium")
-
-                        with qr_col:
-                            render_qris_widget(
-                                qris_img_path=qris_img_path,
-                                static_payload=static_payload,
-                                fallback_text=qr_fallback_text,
-                                order_id=order_data["order_id"],
-                                nominal_str=format_rupiah(order_data["grand_total"]),
-                            )
-
-                        with info_col:
-                            st.markdown(f"Nominal tagihan: **{format_rupiah(order_data['grand_total'])}**")
-                            st.caption(
-                                "Scan QR di samping, lalu tekan 'Pembayaran Sudah Dilakukan' setelah selesai."
-                            )
-                    else:
-                        st.markdown(
-                            f"Bank VA: **{order_data['va_bank']}** · Nomor VA: **`{order_data['va_number']}`** · "
-                            f"Nominal: **{format_rupiah(order_data['grand_total'])}**"
-                        )
-                        st.caption("Transfer sesuai nominal, lalu tekan 'Pembayaran Sudah Dilakukan' setelah selesai.")
-
-                    if st.button(
-                        "Transaksi Berhasil" if is_paid else "Pembayaran Sudah Dilakukan",
-                        type="primary",
-                        use_container_width=True,
-                        disabled=is_paid,
-                        key=f"pay_done_{order_data['order_id']}",
-                    ):
-                        write_payment_status(
-                            order_data["order_id"],
-                            "Tagihan Sudah Dibayar",
-                            channel=order_data["method"],
-                        )
-                        archive_paid_order(order_data)
-
-                        selected_keys = order_data.get("selected_keys")
-                        if isinstance(selected_keys, list) and selected_keys:
-                            for k in selected_keys:
-                                cart.pop(k, None)
-                        else:
-                            for k, it in list(cart.items()):
-                                if isinstance(it, dict) and bool(it.get("selected", True)):
-                                    cart.pop(k, None)
-
-                        for toko in order_data.get("active_gift_stores", []):
-                            gift_addons.pop(toko, None)
-
-                        st.session_state.pop("kaine_one_gateway_order", None)
-                        st.session_state["_kaine_cart_cleared_after_payment"] = True
-                        st.session_state["_kaine_last_paid_notice"] = {
-                            "order_id": order_data["order_id"],
-                            "grand_total": order_data["grand_total"],
-                        }
-                        save_cart_persistence(sync_guest_fallback=True)
-                        st.rerun()
-
-            _render_payment_panel(order_obj)
+                if not is_paid and st.button("Konfirmasi Pembayaran Diterima", use_container_width=True):
+                    write_payment_status(order_obj["order_id"], "Tagihan Sudah Dibayar", channel=order_obj["method"])
+                    archive_paid_order(order_obj)
+                    for k in order_obj.get("selected_keys", []):
+                        cart.pop(k, None)
+                    st.session_state.pop("kaine_one_gateway_order", None)
+                    st.session_state["_kaine_cart_cleared_after_payment"] = True
+                    st.session_state["_kaine_last_paid_notice"] = order_obj
+                    save_cart_persistence(sync_guest_fallback=False)
+                    st.rerun()
