@@ -25,6 +25,7 @@ init_session_state()
 CACHE_DIR = ".kaine_cache"
 ORDERS_DIR = os.path.join(CACHE_DIR, "orders")
 APPS_FILE = os.path.join(CACHE_DIR, "applications.json")
+CONTROLS_FILE = os.path.join(CACHE_DIR, "kaine_controls.json")
 SEED_MARKER = os.path.join(CACHE_DIR, ".seed_toko_v3.done")
 os.makedirs(ORDERS_DIR, exist_ok=True)
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -264,6 +265,27 @@ def save_applications(apps: list):
         json.dump(apps, f, ensure_ascii=False, indent=2)
 
 
+def load_kaine_controls() -> dict:
+    default = {"hoard_stock": {}, "fabric_discounts": {}}
+    if not os.path.exists(CONTROLS_FILE):
+        return default
+    try:
+        with open(CONTROLS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data.setdefault("hoard_stock", {})
+            data.setdefault("fabric_discounts", {})
+            return data
+    except Exception:
+        pass
+    return default
+
+
+def save_kaine_controls(controls: dict):
+    with open(CONTROLS_FILE, "w", encoding="utf-8") as f:
+        json.dump(controls, f, ensure_ascii=False, indent=2)
+
+
 def ensure_seed_orders():
     if not os.path.exists(SEED_MARKER):
         for fname in os.listdir(ORDERS_DIR):
@@ -323,7 +345,6 @@ def on_order_status_change(order: dict, widget_key: str):
 
 def get_registered_partners(orders: list | None = None, apps: list | None = None) -> list:
     partners = set(CATALOG_STORES_ORDER)
-
     df = load_catalog()
     if not df.empty:
         col_toko = find_column(
@@ -423,48 +444,17 @@ if toast_msg:
 st.markdown(
     """
     <style>
-    .block-container {
-        padding-top: 1.0rem !important;
-        padding-bottom: 3rem !important;
-        max-width: 1240px !important;
-    }
-    .portal-hdr-brand {
-        font-family: 'Great Vibes', cursive !important;
-        font-size: 3.1rem !important;
-        color: #241812 !important;
-        text-align: center !important;
-        line-height: 1.25 !important;
-    }
-    .portal-title {
-        font-family: 'Great Vibes', cursive !important;
-        font-size: 2.8rem !important;
-        color: #241812 !important;
-        margin: 0.4rem 0 0.2rem 0 !important;
-    }
-    .portal-sub {
-        color: #6B5649;
-        font-size: 0.92rem;
-        margin-bottom: 1.2rem;
-    }
-    .hub-num {
-        font-family: 'Cormorant Garamond', serif;
-        font-size: 1.35rem;
-        font-weight: 700;
-        color: #241812;
-        margin-bottom: 0.25rem;
-    }
-    .hub-desc {
-        color: #6B5649;
-        font-size: 0.88rem;
-        min-height: 2.8em;
-        margin-bottom: 0.85rem;
-    }
+    .block-container { padding-top: 1.0rem !important; padding-bottom: 3rem !important; max-width: 1240px !important; }
+    .portal-hdr-brand { font-family: 'Great Vibes', cursive !important; font-size: 3.1rem !important; color: #241812 !important; text-align: center !important; line-height: 1.25 !important; }
+    .portal-title { font-family: 'Great Vibes', cursive !important; font-size: 2.8rem !important; color: #241812 !important; margin: 0.4rem 0 0.2rem 0 !important; }
+    .portal-sub { color: #6B5649; font-size: 0.92rem; margin-bottom: 1.2rem; }
+    .hub-num { font-family: 'Cormorant Garamond', serif; font-size: 1.35rem; font-weight: 700; color: #241812; margin-bottom: 0.25rem; }
+    .hub-desc { color: #6B5649; font-size: 0.88rem; min-height: 2.8em; margin-bottom: 0.85rem; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# Header khusus Portal: hanya Kainé + tombol Kembali di kanan atas
 _, h_brand, h_back = st.columns([1.2, 6.6, 1.4], vertical_alignment="center")
 with h_brand:
     st.markdown('<div class="portal-hdr-brand">Kainé</div>', unsafe_allow_html=True)
@@ -475,7 +465,6 @@ with h_back:
 st.markdown("<hr style='margin: 0.4rem 0 1.25rem 0; border-color: #E5D9CC;'>", unsafe_allow_html=True)
 
 view = st.session_state["portal_view"]
-
 if view != "hub":
     if st.button("← Kembali ke Menu Portal", key="portal_back_hub"):
         st.session_state["portal_view"] = "hub"
@@ -496,7 +485,6 @@ if view == "hub":
             if st.button("Ajukan Mitra", key="hub_btn_apply", use_container_width=True):
                 st.session_state["portal_view"] = "apply"
                 st.rerun()
-
     with c2:
         with st.container(border=True):
             st.markdown('<div class="hub-num">2. Login Mitra</div>', unsafe_allow_html=True)
@@ -504,11 +492,10 @@ if view == "hub":
             if st.button("Login Mitra", key="hub_btn_mitra", use_container_width=True):
                 st.session_state["portal_view"] = "mitra_dash" if st.session_state["mitra_logged_in"] else "mitra_login"
                 st.rerun()
-
     with c3:
         with st.container(border=True):
             st.markdown('<div class="hub-num">3. Login Admin Kainé</div>', unsafe_allow_html=True)
-            st.markdown('<div class="hub-desc">Dashboard penjualan, konfirmasi pesanan, &amp; kurasi mitra.</div>', unsafe_allow_html=True)
+            st.markdown('<div class="hub-desc">Dashboard penjualan, stok nimbun, diskon kain, &amp; kurasi mitra.</div>', unsafe_allow_html=True)
             if st.button("Login Admin", key="hub_btn_admin", use_container_width=True):
                 st.session_state["portal_view"] = "admin_dash" if st.session_state["admin_logged_in"] else "admin_login"
                 st.rerun()
@@ -519,20 +506,6 @@ if view == "hub":
 elif view == "apply":
     st.markdown("## Pengajuan Mitra Kainé")
     st.caption("Isi formulir di bawah ini untuk memulai proses kurasi.")
-
-    s1, s2, s3, s4 = st.columns(4, gap="small")
-    for col, title, desc in [
-        (s1, "Step 1 · Pengajuan", "Profil, asal daerah, & katalog awal."),
-        (s2, "Step 2 · Kurasi Produk", "Cek kualitas foto, cerita, & harga."),
-        (s3, "Step 3 · Review Packaging", "Kesiapan koordinasi kado (+1–2 hari)."),
-        (s4, "Step 4 · Keputusan Admin", "Perlu Revisi atau Disetujui."),
-    ]:
-        with col:
-            with st.container(border=True):
-                st.markdown(f"**{title}**")
-                st.caption(desc)
-
-    st.markdown("<br>", unsafe_allow_html=True)
     with st.form("form_pengajuan_mitra"):
         nama_toko = st.text_input("Nama Toko / Brand *")
         penanggung_jawab = st.text_input("Nama Penanggung Jawab *")
@@ -542,14 +515,9 @@ elif view == "apply":
             kota = st.text_input("Asal Daerah / Kota *")
         with col_b:
             wa_mitra = st.text_input("Nomor WhatsApp Aktif *")
-            kategori_utama = st.selectbox(
-                "Kategori Utama",
-                ["Aksesori Fashion", "Kain & Fabric", "Home Décor", "Pria (Men)", "Wanita (Women)"],
-            )
+            kategori_utama = st.selectbox("Kategori Utama", ["Aksesori Fashion", "Kain & Fabric", "Home Décor", "Pria (Men)", "Wanita (Women)"])
         catatan_katalog = st.text_area("Ringkasan Produk & Bahan Alami")
-        submitted = st.form_submit_button("Kirim Pengajuan", use_container_width=True)
-
-        if submitted:
+        if st.form_submit_button("Kirim Pengajuan", use_container_width=True):
             if not (nama_toko.strip() and penanggung_jawab.strip() and email_mitra.strip() and kota.strip()):
                 st.error("Mohon lengkapi field wajib (*).")
             else:
@@ -578,9 +546,7 @@ elif view == "mitra_login":
         with st.form("form_login_mitra"):
             email = st.text_input("Email Mitra")
             password = st.text_input("Password", type="password")
-            masuk = st.form_submit_button("Masuk ke Dashboard Mitra", use_container_width=True)
-
-            if masuk:
+            if st.form_submit_button("Masuk ke Dashboard Mitra", use_container_width=True):
                 key = email.strip().lower()
                 acc = DEFAULT_MITRA_ACCOUNTS.get(key)
                 approved_emails = {
@@ -593,10 +559,7 @@ elif view == "mitra_login":
                     st.session_state["portal_view"] = "mitra_dash"
                     st.rerun()
                 elif key in approved_emails and len(password.strip()) >= 4:
-                    st.session_state["mitra_logged_in"] = {
-                        "email": key,
-                        "toko": approved_emails[key]["nama_toko"],
-                    }
+                    st.session_state["mitra_logged_in"] = {"email": key, "toko": approved_emails[key]["nama_toko"]}
                     st.session_state["portal_view"] = "mitra_dash"
                     st.rerun()
                 else:
@@ -624,31 +587,22 @@ elif view == "mitra_dash":
             st.rerun()
 
     all_orders = load_orders()
-    toko_orders = [
-        o for o in all_orders
-        if any(norm_store(it.get("toko")) == toko_key for it in (o.get("items") or []))
-    ]
+    toko_orders = [o for o in all_orders if any(norm_store(it.get("toko")) == toko_key for it in (o.get("items") or []))]
     toko_sales_df = build_product_sales_df(toko_orders, store_filter=toko_aktif)
     toko_status_df = build_status_df(toko_orders)
 
     pending_toko = [o for o in toko_orders if o.get("status") == "Menunggu Konfirmasi"]
     total_toko = sum(
         int(it.get("harga", 0)) * int(it.get("qty", 1))
-        for o in toko_orders
-        if o.get("status") != "Ditolak"
-        for it in (o.get("items") or [])
-        if norm_store(it.get("toko")) == toko_key
+        for o in toko_orders if o.get("status") != "Ditolak"
+        for it in (o.get("items") or []) if norm_store(it.get("toko")) == toko_key
     )
-    top_toko_prod = toko_sales_df.iloc[0]["Produk"] if not toko_sales_df.empty else "-"
-
     m1, m2, m3 = st.columns(3)
     m1.metric("Pesanan Masuk", len(toko_orders))
     m2.metric("Menunggu Konfirmasi", len(pending_toko))
     m3.metric("Nilai Pesanan Aktif", format_rupiah(total_toko))
-    st.caption(f"Produk terlaris toko: **{top_toko_prod}**")
 
     t_grafik, t_pesanan = st.tabs(["Performa Penjualan", "Konfirmasi & Pesanan"])
-
     with t_grafik:
         g1, g2 = st.columns([1.4, 1.0], gap="medium")
         with g1:
@@ -657,16 +611,11 @@ elif view == "mitra_dash":
                 if toko_sales_df.empty:
                     st.info("Belum ada penjualan aktif untuk toko ini.")
                 else:
-                    chart = (
-                        alt.Chart(toko_sales_df.head(6))
-                        .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, color="#3A281E")
-                        .encode(
-                            x=alt.X("Terjual:Q", title="Unit Terjual"),
-                            y=alt.Y("Produk:N", sort="-x", title=None),
-                            tooltip=["Produk", "Terjual", "Omzet"],
-                        )
-                        .properties(height=250)
-                    )
+                    chart = alt.Chart(toko_sales_df.head(6)).mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, color="#3A281E").encode(
+                        x=alt.X("Terjual:Q", title="Unit Terjual"),
+                        y=alt.Y("Produk:N", sort="-x", title=None),
+                        tooltip=["Produk", "Terjual", "Omzet"],
+                    ).properties(height=250)
                     st.altair_chart(chart, use_container_width=True)
         with g2:
             with st.container(border=True):
@@ -674,74 +623,50 @@ elif view == "mitra_dash":
                 if toko_status_df.empty:
                     st.info("Belum ada status pesanan.")
                 else:
-                    donut = (
-                        alt.Chart(toko_status_df)
-                        .mark_arc(innerRadius=52, outerRadius=96)
-                        .encode(
-                            theta=alt.Theta("Jumlah:Q"),
-                            color=alt.Color("Status:N", legend=alt.Legend(orient="bottom", columns=2)),
-                            tooltip=["Status", "Jumlah"],
-                        )
-                        .properties(height=250)
-                    )
+                    donut = alt.Chart(toko_status_df).mark_arc(innerRadius=52, outerRadius=96).encode(
+                        theta=alt.Theta("Jumlah:Q"),
+                        color=alt.Color("Status:N", legend=alt.Legend(orient="bottom", columns=2)),
+                        tooltip=["Status", "Jumlah"],
+                    ).properties(height=250)
                     st.altair_chart(donut, use_container_width=True)
-
     with t_pesanan:
         if not toko_orders:
             st.info("Belum ada pesanan untuk toko ini.")
         else:
             status_filter_m = st.selectbox("Filter Status", ["Semua"] + FULFILLMENT_STEPS, key="mitra_status_filter")
-            filtered_m = [o for o in toko_orders if status_filter_m == "Semua" or o.get("status") == status_filter_m]
-            for o in filtered_m:
+            for o in [o for o in toko_orders if status_filter_m == "Semua" or o.get("status") == status_filter_m]:
                 oid = o.get("order_id", "-")
                 cur_status = o.get("status", FULFILLMENT_STEPS[0])
                 with st.container(border=True):
                     st.markdown(f"**{oid}** · {o.get('buyer_name', 'Pembeli')} · Status: `{cur_status}`")
-                    st.caption(f"{o.get('created_at', '')}")
                     for it in (o.get("items") or []):
                         if norm_store(it.get("toko")) == toko_key:
                             st.write(f"• {it.get('nama')} × {it.get('qty', 1)} — {format_rupiah(it.get('harga', 0))}")
-
                     if cur_status == "Menunggu Konfirmasi":
                         k1, k2 = st.columns(2)
-                        with k1:
-                            if st.button("Terima Pesanan", key=f"m_acc_{oid}", use_container_width=True):
-                                o["status"] = "Diproses / Dikemas"
-                                save_order(o)
-                                st.toast(f"Pesanan {oid} diterima dan masuk proses.")
-                                st.rerun()
-                        with k2:
-                            if st.button("Tolak Pesanan", key=f"m_rej_{oid}", use_container_width=True):
-                                o["status"] = "Ditolak"
-                                save_order(o)
-                                st.toast(f"Pesanan {oid} ditolak.")
-                                st.rerun()
+                        if k1.button("Terima Pesanan", key=f"m_acc_{oid}", use_container_width=True):
+                            o["status"] = "Diproses / Dikemas"
+                            save_order(o)
+                            st.rerun()
+                        if k2.button("Tolak Pesanan", key=f"m_rej_{oid}", use_container_width=True):
+                            o["status"] = "Ditolak"
+                            save_order(o)
+                            st.rerun()
                     elif cur_status not in FINAL_STATUSES:
                         w_key = f"ms_{oid}"
                         idx_status = ACTIVE_PROCESS_STEPS.index(cur_status) if cur_status in ACTIVE_PROCESS_STEPS else 0
-                        st.selectbox(
-                            "Status Proses (otomatis tersimpan)",
-                            ACTIVE_PROCESS_STEPS,
-                            index=idx_status,
-                            key=w_key,
-                            on_change=on_order_status_change,
-                            args=(o, w_key),
-                        )
+                        st.selectbox("Status Proses", ACTIVE_PROCESS_STEPS, index=idx_status, key=w_key, on_change=on_order_status_change, args=(o, w_key))
 
 # ==========================================
 # 5. SUB-HALAMAN: LOGIN ADMIN KAINÉ
 # ==========================================
 elif view == "admin_login":
     st.markdown("## Login Admin Kainé")
-    st.caption("Masuk untuk membuka dashboard penjualan, konfirmasi pesanan, dan kurasi mitra.")
-
     with st.container(border=True):
         with st.form("form_login_admin"):
             user = st.text_input("Email / Username Admin")
             pwd = st.text_input("Password Admin", type="password")
-            masuk = st.form_submit_button("Masuk ke Dashboard Admin", use_container_width=True)
-
-            if masuk:
+            if st.form_submit_button("Masuk ke Dashboard Admin", use_container_width=True):
                 if user.strip().lower() == ADMIN_USER and pwd == ADMIN_PASS:
                     st.session_state["admin_logged_in"] = True
                     st.session_state["portal_view"] = "admin_dash"
@@ -760,7 +685,7 @@ elif view == "admin_dash":
     top_l, top_r = st.columns([5, 1.4], vertical_alignment="center")
     with top_l:
         st.markdown("## Dashboard Admin Kainé")
-        st.caption("Ringkasan penjualan tertinggi, konfirmasi pesanan masuk, dan kurasi mitra.")
+        st.caption("Ringkasan penjualan, stok nimbun, diskon kain, dan kurasi mitra.")
     with top_r:
         if st.button("Keluar", key="admin_logout", use_container_width=True):
             st.session_state["admin_logged_in"] = False
@@ -769,261 +694,131 @@ elif view == "admin_dash":
 
     orders = load_orders()
     apps = load_applications()
+    controls = load_kaine_controls()
     registered_partners = get_registered_partners(orders=orders, apps=apps)
 
     sales_df = build_product_sales_df(orders)
     status_df = build_status_df(orders)
-
     active_orders = [o for o in orders if o.get("status") != "Ditolak"]
     pending_orders = [o for o in orders if o.get("status") == "Menunggu Konfirmasi"]
     total_omzet = sum(int(o.get("total", 0) or 0) for o in active_orders)
     top_product = sales_df.iloc[0]["Produk"] if not sales_df.empty else "-"
 
-    partners_pending_order = {
-        clean_cell(it.get("toko"))
-        for o in pending_orders
-        for it in (o.get("items") or [])
-        if clean_cell(it.get("toko"))
-    }
-
-    k1, k2, k3, k4, k5 = st.columns(5, gap="small")
+    k1, k2, k3, k4 = st.columns(4, gap="small")
     k1.metric("Total Omzet", format_rupiah(total_omzet))
     k2.metric("Menunggu Konfirmasi", len(pending_orders))
     k3.metric("Penjualan Tertinggi", top_product)
     k4.metric("Mitra Terdaftar", len(registered_partners))
-    k5.metric("Mitra Menunggu Konfirmasi", len(partners_pending_order))
 
-    tab_dash, tab_orders, tab_apps = st.tabs(["Ringkasan & Grafik", "Konfirmasi & Pesanan", "Mitra & Pengajuan"])
+    tab_dash, tab_orders, tab_apps, tab_controls = st.tabs([
+        "Ringkasan & Grafik",
+        "Konfirmasi & Pesanan",
+        "Mitra & Pengajuan",
+        "Stok Nimbun & Diskon Kain",
+    ])
 
     with tab_dash:
-        sub_kain, sub_mitra, sub_app = st.tabs([
-            "Penjualan Kain & Produk",
-            "Peringkat Mitra / Pengrajin",
-            "Grafik Aplikasi",
-        ])
-
+        sub_kain, sub_mitra = st.tabs(["Penjualan Kain & Produk", "Peringkat Mitra / Pengrajin"])
         with sub_kain:
-            partner_rank_filter = st.selectbox(
-                "Filter Pengrajin / Mitra",
-                ["Semua"] + registered_partners,
-                key="rank_partner_filter",
-            )
+            partner_rank_filter = st.selectbox("Filter Pengrajin / Mitra", ["Semua"] + registered_partners, key="rank_partner_filter")
             selected_store = None if partner_rank_filter == "Semua" else partner_rank_filter
             filtered_sales_df = build_product_sales_df(orders, store_filter=selected_store)
-
             if filtered_sales_df.empty:
                 st.info("Belum ada data penjualan untuk filter ini.")
             else:
-                bar_chart = (
-                    alt.Chart(filtered_sales_df.head(8))
-                    .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, color="#3A281E")
-                    .encode(
-                        x=alt.X("Terjual:Q", title="Unit Terjual"),
-                        y=alt.Y("Produk:N", sort="-x", title=None),
-                        color=alt.Color("Pengrajin / Mitra:N", legend=alt.Legend(title="Pengrajin / Mitra")),
-                        tooltip=["Produk", "Pengrajin / Mitra", "Terjual", "Omzet"],
-                    )
-                    .properties(height=280)
-                )
+                bar_chart = alt.Chart(filtered_sales_df.head(8)).mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, color="#3A281E").encode(
+                    x=alt.X("Terjual:Q", title="Unit Terjual"),
+                    y=alt.Y("Produk:N", sort="-x", title=None),
+                    tooltip=["Produk", "Pengrajin / Mitra", "Terjual", "Omzet"],
+                ).properties(height=280)
                 st.altair_chart(bar_chart, use_container_width=True)
-
-                st.markdown("### Papan Peringkat Produk Terlaris")
-                show_sales = filtered_sales_df.copy()
-                show_sales["Omzet"] = show_sales["Omzet"].apply(format_rupiah)
-                st.dataframe(show_sales.reset_index(drop=True), use_container_width=True, hide_index=True)
-
+                st.dataframe(filtered_sales_df, use_container_width=True, hide_index=True)
         with sub_mitra:
-            partner_sales_df = build_partner_sales_df(orders)
-            if partner_sales_df.empty:
-                st.info("Belum ada data performa mitra.")
+            partner_df = build_partner_sales_df(orders)
+            if partner_df.empty:
+                st.info("Belum ada data peringkat mitra.")
             else:
-                p_chart = (
-                    alt.Chart(partner_sales_df)
-                    .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, color="#6B4C3B")
-                    .encode(
-                        x=alt.X("Omzet:Q", title="Omzet (Rp)"),
-                        y=alt.Y("Pengrajin / Mitra:N", sort="-x", title=None),
-                        tooltip=["Pengrajin / Mitra", "Pesanan", "Unit Terjual", "Omzet"],
-                    )
-                    .properties(height=260)
-                )
-                st.altair_chart(p_chart, use_container_width=True)
-
-                st.markdown("### Papan Peringkat Pengrajin & Mitra")
-                show_partners = partner_sales_df.copy()
-                show_partners["Omzet"] = show_partners["Omzet"].apply(format_rupiah)
-                st.dataframe(show_partners.reset_index(drop=True), use_container_width=True, hide_index=True)
-
-        with sub_app:
-            g1, g2 = st.columns(2, gap="medium")
-            with g1:
-                with st.container(border=True):
-                    st.markdown("### Status Pesanan")
-                    if status_df.empty:
-                        st.info("Belum ada status pesanan.")
-                    else:
-                        donut_chart = (
-                            alt.Chart(status_df)
-                            .mark_arc(innerRadius=58, outerRadius=105)
-                            .encode(
-                                theta=alt.Theta("Jumlah:Q"),
-                                color=alt.Color("Status:N", legend=alt.Legend(orient="bottom", columns=3)),
-                                tooltip=["Status", "Jumlah"],
-                            )
-                            .properties(height=290)
-                        )
-                        st.altair_chart(donut_chart, use_container_width=True)
-            with g2:
-                with st.container(border=True):
-                    st.markdown("### Tren Omzet Pesanan")
-                    trend_rows = []
-                    for o in active_orders:
-                        tgl = str(o.get("created_at", ""))[:10]
-                        if tgl:
-                            trend_rows.append({"Tanggal": tgl, "Omzet": int(o.get("total", 0) or 0)})
-                    if not trend_rows:
-                        st.info("Belum ada tren omzet.")
-                    else:
-                        trend_df = (
-                            pd.DataFrame(trend_rows)
-                            .groupby("Tanggal", as_index=False)["Omzet"]
-                            .sum()
-                            .sort_values("Tanggal")
-                        )
-                        line_chart = (
-                            alt.Chart(trend_df)
-                            .mark_line(point=True, color="#3A281E")
-                            .encode(
-                                x=alt.X("Tanggal:N", title="Tanggal"),
-                                y=alt.Y("Omzet:Q", title="Omzet (Rp)"),
-                                tooltip=["Tanggal", "Omzet"],
-                            )
-                            .properties(height=290)
-                        )
-                        st.altair_chart(line_chart, use_container_width=True)
+                st.dataframe(partner_df, use_container_width=True, hide_index=True)
 
     with tab_orders:
         if not orders:
-            st.info("Belum ada pesanan yang tercatat.")
+            st.info("Belum ada pesanan masuk.")
         else:
-            f1, f2 = st.columns(2, gap="small")
-            with f1:
-                status_filter = st.selectbox("Filter Status", ["Semua"] + FULFILLMENT_STEPS, key="adm_status_filter")
-            with f2:
-                partner_filter = st.selectbox("Filter Mitra", ["Semua"] + registered_partners, key="adm_partner_filter")
-
-            priority_rank = {
-                "Menunggu Konfirmasi": 0,
-                "Diproses / Dikemas": 1,
-                "Siap Kirim / Koordinasi Kado": 2,
-                "Terkirim": 3,
-                "Ditolak": 4,
-            }
-
-            filtered = []
             for o in orders:
-                ok_status = status_filter == "Semua" or o.get("status") == status_filter
-                order_stores = {norm_store(it.get("toko")) for it in (o.get("items") or [])}
-                ok_partner = partner_filter == "Semua" or norm_store(partner_filter) in order_stores
-                if ok_status and ok_partner:
-                    filtered.append(o)
-
-            filtered.sort(key=lambda x: (priority_rank.get(x.get("status", ""), 9), str(x.get("created_at", ""))))
-
-            actionable = [o for o in filtered if o.get("status") not in FINAL_STATUSES]
-            archived = [o for o in filtered if o.get("status") in FINAL_STATUSES]
-
-            st.caption(
-                f"Perlu tindakan/diproses: {len(actionable)} · Selesai/ditolak: {len(archived)} · Total tampil: {len(filtered)}"
-            )
-
-            def render_admin_order_card(o: dict):
                 oid = o.get("order_id", "-")
                 cur_status = o.get("status", FULFILLMENT_STEPS[0])
-                stores_in_order = sorted(
-                    {clean_cell(it.get("toko")) for it in (o.get("items") or []) if clean_cell(it.get("toko"))}
-                )
-                stores_label = ", ".join(stores_in_order) if stores_in_order else "Kainé"
                 with st.container(border=True):
-                    st.markdown(f"**{oid}** · {o.get('buyer_name', 'Pembeli')} · `{cur_status}`")
-                    st.caption(f"Mitra: {stores_label} · Total: {format_rupiah(o.get('total', 0))} · {o.get('created_at', '')}")
-                    for it in (o.get("items") or []):
-                        st.write(f"• {it.get('nama')} ({it.get('toko', 'Kainé')}) × {it.get('qty', 1)}")
-
-                    if cur_status == "Menunggu Konfirmasi":
-                        a1, a2 = st.columns(2)
-                        with a1:
-                            if st.button("Terima Pesanan", key=f"adm_acc_{oid}", use_container_width=True):
-                                o["status"] = "Diproses / Dikemas"
-                                save_order(o)
-                                st.toast(f"Pesanan {oid} diterima.")
-                                st.rerun()
-                        with a2:
-                            if st.button("Tolak Pesanan", key=f"adm_rej_{oid}", use_container_width=True):
-                                o["status"] = "Ditolak"
-                                save_order(o)
-                                st.toast(f"Pesanan {oid} ditolak.")
-                                st.rerun()
-                    elif cur_status not in FINAL_STATUSES:
-                        w_key = f"adm_st_{oid}"
-                        idx_status = ACTIVE_PROCESS_STEPS.index(cur_status) if cur_status in ACTIVE_PROCESS_STEPS else 0
-                        st.selectbox(
-                            "Status Proses (otomatis tersimpan)",
-                            ACTIVE_PROCESS_STEPS,
-                            index=idx_status,
-                            key=w_key,
-                            on_change=on_order_status_change,
-                            args=(o, w_key),
-                        )
-
-            if not filtered:
-                st.info("Tidak ada pesanan yang cocok dengan filter status dan mitra ini.")
-            else:
-                if actionable:
-                    st.markdown("### Prioritas: Menunggu Persetujuan & Sedang Diproses")
-                    for o in actionable:
-                        render_admin_order_card(o)
-
-                if archived:
-                    expand_archive = status_filter in FINAL_STATUSES or not actionable
-                    with st.expander(f"Riwayat Selesai & Ditolak ({len(archived)})", expanded=expand_archive):
-                        for o in archived:
-                            render_admin_order_card(o)
+                    st.markdown(f"**{oid}** · {o.get('buyer_name', 'Pembeli')} · Total: **{format_rupiah(o.get('total', 0))}** · `{cur_status}`")
+                    w_key = f"as_{oid}"
+                    idx_all = FULFILLMENT_STEPS.index(cur_status) if cur_status in FULFILLMENT_STEPS else 0
+                    st.selectbox("Ubah Status", FULFILLMENT_STEPS, index=idx_all, key=w_key, on_change=on_order_status_change, args=(o, w_key))
 
     with tab_apps:
-        st.markdown("### Daftar Mitra Terdaftar")
-        partner_rows = []
-        for p in registered_partners:
-            p_key = norm_store(p)
-            order_count = sum(
-                1 for o in orders
-                if any(norm_store(it.get("toko")) == p_key for it in (o.get("items") or []))
-            )
-            partner_rows.append({
-                "Mitra / Toko": p,
-                "Jumlah Pesanan": order_count,
-                "Status": "Mitra Aktif",
-            })
-
-        if partner_rows:
-            st.dataframe(pd.DataFrame(partner_rows), use_container_width=True, hide_index=True)
-
-        st.markdown("### Pengajuan Mitra Baru")
         if not apps:
-            st.info("Belum ada pengajuan mitra baru.")
+            st.info("Belum ada pengajuan mitra.")
         else:
-            for i, app in enumerate(apps):
+            for idx, app in enumerate(apps):
                 with st.container(border=True):
                     st.markdown(f"**{app.get('nama_toko')}** ({app.get('kota')}) · Status: `{app.get('status')}`")
-                    st.caption(f"PJ: {app.get('penanggung_jawab')} · Email: {app.get('email')} · Kategori: {app.get('kategori', '-')}")
-                    b1, b2 = st.columns(2)
-                    with b1:
-                        if st.button("Setujui", key=f"app_ok_{i}", use_container_width=True):
-                            apps[i]["status"] = "Disetujui"
-                            save_applications(apps)
-                            st.rerun()
-                    with b2:
-                        if st.button("Perlu Revisi", key=f"app_rev_{i}", use_container_width=True):
-                            apps[i]["status"] = "Perlu Revisi"
-                            save_applications(apps)
-                            st.rerun()
+                    st.caption(f"PJ: {app.get('penanggung_jawab')} · Kategori: {app.get('kategori')} · WA: {app.get('wa')}")
+                    c_ok, c_rev = st.columns(2)
+                    if c_ok.button("Setujui Mitra", key=f"app_ok_{idx}", use_container_width=True):
+                        app["status"] = "Disetujui"
+                        save_applications(apps)
+                        st.rerun()
+                    if c_rev.button("Perlu Revisi", key=f"app_rev_{idx}", use_container_width=True):
+                        app["status"] = "Perlu Revisi"
+                        save_applications(apps)
+                        st.rerun()
+
+    with tab_controls:
+        st.markdown("### Pengaturan Stok Nimbun & Diskon Kain (Internal Kainé)")
+        df_cat = load_catalog()
+        name_col = find_column(df_cat.columns, ["Nama Produk", "Nama", "Produk"]) if not df_cat.empty else None
+        fabric_names = sorted({clean_cell(v) for v in df_cat[name_col].dropna()}) if name_col else []
+        if not fabric_names:
+            fabric_names = sorted({it.get("nama") for o in orders for it in (o.get("items") or []) if it.get("nama")})
+
+        if not fabric_names:
+            st.info("Belum ada daftar kain yang bisa diatur.")
+        else:
+            chosen_fabric = st.selectbox("Pilih Kain / Produk", fabric_names, key="ctrl_fabric")
+            cur_hoard = int(controls["hoard_stock"].get(chosen_fabric, 0))
+            cur_disc = controls["fabric_discounts"].get(chosen_fabric, {"active": False, "type": "percent", "value": 0})
+
+            c1, c2, c3, c4 = st.columns([1.2, 1.0, 1.2, 1.2])
+            with c1:
+                hoard_qty = st.number_input("Stok Nimbun (Buffer)", min_value=0, max_value=999, value=cur_hoard, step=1, key="ctrl_hoard")
+            with c2:
+                disc_active = st.checkbox("Aktifkan Diskon", value=bool(cur_disc.get("active", False)), key="ctrl_disc_active")
+            with c3:
+                disc_type = st.selectbox("Tipe Diskon", ["percent", "fixed"], index=0 if cur_disc.get("type") == "percent" else 1, key="ctrl_disc_type")
+            with c4:
+                disc_val = st.number_input("Nilai Diskon (% / Rp)", min_value=0, value=int(cur_disc.get("value", 0)), step=5, key="ctrl_disc_val")
+
+            if st.button("Simpan Pengaturan Kain", type="primary", use_container_width=True):
+                controls["hoard_stock"][chosen_fabric] = int(hoard_qty)
+                controls["fabric_discounts"][chosen_fabric] = {
+                    "active": bool(disc_active),
+                    "type": disc_type,
+                    "value": int(disc_val),
+                }
+                save_kaine_controls(controls)
+                st.success(f"Pengaturan stok nimbun & diskon untuk **{chosen_fabric}** tersimpan.")
+
+        st.markdown("#### Ringkasan Konfigurasi Aktif")
+        rows = []
+        all_keys = sorted(set(controls["hoard_stock"].keys()) | set(controls["fabric_discounts"].keys()))
+        for k in all_keys:
+            d = controls["fabric_discounts"].get(k, {})
+            rows.append({
+                "Kain / Produk": k,
+                "Stok Nimbun": int(controls["hoard_stock"].get(k, 0)),
+                "Diskon Aktif": "Ya" if d.get("active") else "Tidak",
+                "Tipe": d.get("type", "-"),
+                "Nilai": d.get("value", 0),
+            })
+        if rows:
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        else:
+            st.caption("Belum ada pengaturan kain yang disimpan.")
