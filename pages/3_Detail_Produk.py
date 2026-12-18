@@ -9,9 +9,10 @@ from utils import (
     init_session_state,
     load_catalog,
     get_image_path,
+    get_whatsapp_number,
 )
 
-DEFAULT_WA_NUMBER = "000000000000"
+FALLBACK_WA_NUMBER = "6287766291174"
 
 # Isi pemetaan manual di sini jika kolom toko di Excel kosong / belum terhubung
 MANUAL_SKU_STORE = {}
@@ -26,6 +27,17 @@ st.set_page_config(
 
 inject_global_css()
 init_session_state()
+
+
+def get_default_wa_number() -> str:
+    return get_whatsapp_number() or FALLBACK_WA_NUMBER
+
+
+def get_cart_page_path() -> str:
+    for candidate in ("pages/4_keranjang.py", "pages/4_Keranjang.py"):
+        if os.path.exists(candidate):
+            return candidate
+    return "pages/4_keranjang.py"
 
 
 def go_back_to_full_catalog():
@@ -91,13 +103,16 @@ def estimate_meters_from_size_text(size_text: str) -> float:
 
 
 def normalize_wa_number(raw_number) -> str:
+    fallback = get_default_wa_number()
     digits = re.sub(r"\D", "", clean_cell(raw_number))
-    if not digits:
-        return DEFAULT_WA_NUMBER
+    if not digits or set(digits) == {"0"}:
+        return fallback
     if digits.startswith("0"):
         digits = "62" + digits[1:]
     elif digits.startswith("8"):
         digits = "62" + digits
+    if not digits.startswith("628") or not (10 <= len(digits) <= 15):
+        return fallback
     return digits
 
 
@@ -153,7 +168,7 @@ def extract_store_wa(row_dict: dict, toko_val: str, store_lookup: dict) -> str:
             return normalize_wa_number(val)
     if toko_val in store_lookup.get("store_wa", {}):
         return store_lookup["store_wa"][toko_val]
-    return DEFAULT_WA_NUMBER
+    return get_default_wa_number()
 
 
 def format_rupiah(value) -> str:
@@ -253,7 +268,7 @@ def add_item_to_cart(
     qty: int = 1,
     size_label: str = "All Size",
     toko_label: str = "Belum terdata",
-    wa_toko: str = DEFAULT_WA_NUMBER,
+    wa_toko: str = "",
     select_only_this: bool = False,
 ) -> str:
     cart = st.session_state.setdefault("cart", {})
@@ -267,6 +282,7 @@ def add_item_to_cart(
     harga = int(parse_number(harga_raw, 0))
     foto = clean_cell(row_data.get("Foto"))
     cart_key = f"{sku}__{size_label}" if size_label and size_label != "All Size" else sku
+    safe_wa = normalize_wa_number(wa_toko)
 
     if select_only_this:
         for _, v in cart.items():
@@ -276,7 +292,7 @@ def add_item_to_cart(
     if cart_key in cart and isinstance(cart[cart_key], dict):
         cart[cart_key]["qty"] = int(cart[cart_key].get("qty", 0)) + int(qty)
         cart[cart_key]["toko"] = toko_label
-        cart[cart_key]["wa_toko"] = wa_toko
+        cart[cart_key]["wa_toko"] = safe_wa
         cart[cart_key]["selected"] = True
     else:
         cart[cart_key] = {
@@ -286,7 +302,7 @@ def add_item_to_cart(
             "kategori": kategori,
             "harga": harga,
             "toko": toko_label,
-            "wa_toko": wa_toko,
+            "wa_toko": safe_wa,
             "foto": foto,
             "qty": int(qty),
             "selected": True,
@@ -297,11 +313,11 @@ def add_item_to_cart(
 def go_to_payment_or_cart(cart_key: str):
     st.session_state["checkout_focus_key"] = cart_key
     st.session_state["open_payment_section"] = True
-    for candidate in ("pages/6_Payment.py", "pages/5_Payment.py", "pages/4_Keranjang.py"):
+    for candidate in ("pages/6_Payment.py", "pages/5_Payment.py", get_cart_page_path()):
         if os.path.exists(candidate):
             st.switch_page(candidate)
             return
-    st.switch_page("pages/4_Keranjang.py")
+    st.switch_page(get_cart_page_path())
 
 
 df = load_catalog()
@@ -330,6 +346,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+cart_page_path = get_cart_page_path()
 nav_logo, nav_sp, nav_home, nav_cat, nav_seller, nav_cart = st.columns([2, 2.2, 1.0, 1.0, 1.0, 1.3])
 with nav_logo:
     st.markdown('<div class="nav-logo">Kainé</div>', unsafe_allow_html=True)
@@ -345,7 +362,7 @@ with nav_seller:
 with nav_cart:
     cart_label = f"Keranjang ({total_items})" if total_items > 0 else "Keranjang"
     if st.button(cart_label, use_container_width=True):
-        st.switch_page("pages/4_Keranjang.py")
+        st.switch_page(cart_page_path)
 
 st.markdown("<hr style='margin: 0.4rem 0 1.2rem 0; border-color: #E5D9CC;'>", unsafe_allow_html=True)
 
@@ -395,6 +412,7 @@ if not toko_val:
     toko_val = cat_stores[0] if cat_stores else "Belum terdata"
 
 wa_toko = extract_store_wa(row_dict, toko_val, store_lookup)
+wa_store_label = "Kainé" if toko_val == "Belum terdata" else toko_val
 
 size_val = clean_cell(row_dict.get(col_size)) if col_size else ""
 satuan_val = clean_cell(row_dict.get(col_satuan)) if col_satuan else ""
@@ -469,8 +487,8 @@ with info_col:
             f"""
             <div class="info-box">
                 <strong>Ketentuan Kain Meteran / Yard:</strong><br>
-                • <strong>Per pcs:</strong> Bisa tambah ke keranjang atau checkout di Kainé ({pcs_line}).<br>
-                • <strong>Custom panjang:</strong> Minimal order <strong>{min_meter_eff:g} meter</strong> — untuk kebutuhan meter tertentu bisa langsung chat WhatsApp toko.
+- <strong>Per pcs:</strong> Bisa tambah ke keranjang atau checkout di Kainé ({pcs_line}).<br>
+- <strong>Custom panjang:</strong> Minimal order <strong>{min_meter_eff:g} meter</strong> — untuk kebutuhan meter tertentu bisa langsung chat WhatsApp toko.
             </div>
             """,
             unsafe_allow_html=True,
@@ -504,7 +522,7 @@ with info_col:
         est_pcs = (custom_meter / meter_per_pcs) if meter_per_pcs > 0 else None
         est_note = f" (setara ±{est_pcs:.1f} pcs)" if est_pcs else ""
         wa_msg = (
-            f"Halo Toko {toko_val}, saya ingin menanyakan/memesan kain meteran:\n"
+            f"Halo {wa_store_label}, saya ingin menanyakan/memesan kain meteran:\n"
             f"Produk: {nama_val} ({sku_val})\n"
             f"Ukuran: {size_display}\n"
             f"Minimal beli: {min_meter_eff:g} meter\n"
@@ -584,7 +602,7 @@ with info_col:
             bulk_label = bulk_preset
 
         bulk_msg = (
-            f"Halo Toko {toko_val}, saya ingin menanyakan pesanan quantity besar:\n"
+            f"Halo {wa_store_label}, saya ingin menanyakan pesanan quantity besar:\n"
             f"Produk: {nama_val} ({sku_val})\n"
             f"Kategori: {kategori_val}\n"
             f"Ukuran/Varian: {selected_size}\n"
