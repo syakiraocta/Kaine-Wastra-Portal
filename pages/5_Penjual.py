@@ -917,7 +917,7 @@ elif view == "admin_dash":
                         st.rerun()
 
     with tab_controls:
-        st.markdown("### Pengaturan Stok Nimbun & Diskon Kain (Internal Kainé)")
+        st.markdown("### Pengaturan Stok Nimbun & Diskon Kain")
         df_cat = load_catalog()
         name_col = find_column(df_cat.columns, ["Nama Produk", "Nama", "Produk"]) if not df_cat.empty else None
         sku_col = find_column(df_cat.columns, ["Kode Produk", "SKU", "Kode", "ID Produk"]) if not df_cat.empty else None
@@ -975,30 +975,39 @@ elif view == "admin_dash":
         if not fabric_names:
             st.info("Belum ada daftar produk/kain yang bisa diatur.")
         else:
-            chosen_fabric = st.selectbox("Pilih Produk / Kain", fabric_names, key="ctrl_fabric")
-            cur_hoard = int(hoard_dict.get(chosen_fabric, 0) or 0)
-            cur_disc = (controls.get("fabric_discounts") or {}).get(chosen_fabric, {"active": False, "type": "percent", "value": 0})
+            chosen_fabric = st.selectbox(
+                "Pilih Produk / Kain",
+                options=fabric_names,
+                index=None,
+                placeholder="Pilih produk atau kain...",
+                key="ctrl_fabric",
+            )
+            if chosen_fabric:
+                cur_hoard = int(hoard_dict.get(chosen_fabric, 0) or 0)
+                cur_disc = (controls.get("fabric_discounts") or {}).get(chosen_fabric, {"active": False, "type": "percent", "value": 0})
 
-            c1, c2, c3, c4 = st.columns([1.2, 1.0, 1.2, 1.2])
-            with c1:
-                hoard_qty = st.number_input("Stok Nimbun (Buffer)", min_value=0, max_value=999, value=cur_hoard, step=1, key="ctrl_hoard")
-            with c2:
-                disc_active = st.checkbox("Aktifkan Diskon", value=bool(cur_disc.get("active", False)), key="ctrl_disc_active")
-            with c3:
-                disc_type = st.selectbox("Tipe Diskon", ["percent", "fixed"], index=0 if cur_disc.get("type") == "percent" else 1, key="ctrl_disc_type")
-            with c4:
-                disc_val = st.number_input("Nilai Diskon (% / Rp)", min_value=0, value=int(cur_disc.get("value", 0)), step=5, key="ctrl_disc_val")
+                c1, c2, c3, c4 = st.columns([1.2, 1.0, 1.2, 1.2])
+                with c1:
+                    hoard_qty = st.number_input("Stok Nimbun (Buffer)", min_value=0, max_value=999, value=cur_hoard, step=1, key="ctrl_hoard")
+                with c2:
+                    disc_active = st.checkbox("Aktifkan Diskon", value=bool(cur_disc.get("active", False)), key="ctrl_disc_active")
+                with c3:
+                    disc_type = st.selectbox("Tipe Diskon", ["percent", "fixed"], index=0 if cur_disc.get("type") == "percent" else 1, key="ctrl_disc_type")
+                with c4:
+                    disc_val = st.number_input("Nilai Diskon (% / Rp)", min_value=0, value=int(cur_disc.get("value", 0)), step=5, key="ctrl_disc_val")
 
-            if st.button("Simpan Pengaturan Produk", type="primary", use_container_width=True):
-                controls["hoard_stock"][chosen_fabric] = int(hoard_qty)
-                controls["fabric_discounts"][chosen_fabric] = {
-                    "active": bool(disc_active),
-                    "type": disc_type,
-                    "value": int(disc_val),
-                }
-                save_kaine_controls(controls)
-                st.success(f"Pengaturan stok nimbun & diskon untuk **{chosen_fabric}** tersimpan.")
-                st.rerun()
+                if st.button("Simpan Pengaturan Produk", type="primary", use_container_width=True):
+                    controls["hoard_stock"][chosen_fabric] = int(hoard_qty)
+                    controls["fabric_discounts"][chosen_fabric] = {
+                        "active": bool(disc_active),
+                        "type": disc_type,
+                        "value": int(disc_val),
+                    }
+                    save_kaine_controls(controls)
+                    st.success(f"Pengaturan stok nimbun & diskon untuk **{chosen_fabric}** tersimpan.")
+                    st.rerun()
+            else:
+                st.caption("Pilih produk atau kain terlebih dahulu untuk mengatur stok nimbun dan diskon.")
 
         st.markdown("#### Ringkasan Konfigurasi Aktif")
         disc_dict = controls.get("fabric_discounts") or {}
@@ -1025,65 +1034,73 @@ elif view == "admin_dash":
             st.caption("Belum ada pengaturan produk yang disimpan.")
 
         st.markdown("---")
-        hdr_p, opt_p = st.columns([3.5, 1.5], vertical_alignment="center")
-        with hdr_p:
-            st.markdown("### Antrean Prioritas Stok Nimbun (Target Diskon Besar)")
-        with opt_p:
-            max_focus_items = st.selectbox("Batas Item Fokus", [3, 5], index=1, key="hoard_focus_limit")
+        st.markdown("### Antrean Prioritas Stok Nimbun (Prioritas Tinggi)")
 
-        priority_list = []
+        high_priority_rows = []
         for nama_p, info in catalog_rows.items():
             stok_nimbun = int(hoard_dict.get(nama_p, 0) or 0)
             terjual = int(sales_map.get(nama_p, 0))
             if stok_nimbun >= 5 or (stok_nimbun > 0 and terjual <= 2):
-                prioritas = "Wajib Sell"
-            elif stok_nimbun > 0:
-                prioritas = "Pantau"
-            else:
-                prioritas = "Normal"
-            priority_list.append({
-                "No": 0,
-                "Produk": info["Produk"],
-                "Jenis Produk": info["Jenis Produk"],
-                "Pengrajin": info["Pengrajin"],
-                "Harga": format_rupiah(info["Harga"]),
-                "Stok Nimbun": stok_nimbun,
-                "Terjual": terjual,
-                "Prioritas": prioritas,
-            })
+                high_priority_rows.append({
+                    "Produk": info["Produk"],
+                    "Jenis Produk": info["Jenis Produk"],
+                    "Pengrajin": info["Pengrajin"],
+                    "Harga": format_rupiah(info["Harga"]),
+                    "Stok Nimbun": stok_nimbun,
+                    "Terjual": terjual,
+                    "Prioritas": "Tinggi",
+                })
 
-        priority_df = pd.DataFrame(priority_list)
-        if not priority_df.empty:
-            rank_order = {"Wajib Sell": 0, "Pantau": 1, "Normal": 2}
-            priority_df["_r"] = priority_df["Prioritas"].map(rank_order).fillna(9)
-            priority_df = (
-                priority_df.sort_values(by=["_r", "Stok Nimbun", "Terjual"], ascending=[True, False, True])
-                .drop(columns=["_r"])
-                .head(int(max_focus_items))
-                .reset_index(drop=True)
-            )
-            priority_df["No"] = priority_df.index + 1
+        # Fallback simulasi 3 item prioritas tinggi jika stok nimbun aktif belum terisi
+        if not high_priority_rows:
+            sim_candidates = [
+                ("Kain Batik Jlamprang Alam", "Kain & Fabric", "Jlamprang Atelier", 110000, 12, 2),
+                ("Scarf Perca Rupa Tujuh", "Aksesori Fashion", "Rupa Tujuh", 220000, 9, 2),
+                ("Taplak Meja Omah Malam", "Home Décor", "Omah Malam", 195000, 8, 2),
+            ]
+            for nama_s, kat_s, toko_s, harga_s, stok_s, terjual_s in sim_candidates:
+                meta_s = catalog_rows.get(nama_s, {})
+                high_priority_rows.append({
+                    "Produk": nama_s,
+                    "Jenis Produk": meta_s.get("Jenis Produk") or format_product_type_label(kat_s, nama_s),
+                    "Pengrajin": resolve_synced_store(nama_s, kat_s, meta_s.get("Pengrajin") or toko_s, lookup),
+                    "Harga": format_rupiah(meta_s.get("Harga") or harga_s),
+                    "Stok Nimbun": int(hoard_dict.get(nama_s, stok_s) or stok_s),
+                    "Terjual": int(sales_map.get(nama_s, terjual_s)),
+                    "Prioritas": "Tinggi",
+                })
 
-            st.dataframe(
-                priority_df[["No", "Produk", "Jenis Produk", "Pengrajin", "Harga", "Stok Nimbun", "Terjual", "Prioritas"]],
-                use_container_width=True,
-                hide_index=True,
-            )
+        priority_df = (
+            pd.DataFrame(high_priority_rows)
+            .sort_values(by=["Stok Nimbun", "Terjual"], ascending=[False, True])
+            .head(3)
+            .reset_index(drop=True)
+        )
+        priority_df.insert(0, "No", priority_df.index + 1)
 
-            st.markdown("#### Boks Pilih Produk untuk Diskon Besar-Besaran")
-            candidates = priority_df["Produk"].tolist()
-            default_picks = priority_df[priority_df["Prioritas"] == "Wajib Sell"]["Produk"].tolist()[: int(max_focus_items)]
-            picked_items = st.multiselect(
-                "Pilih produk prioritas (maksimal 3–5 item fokus)",
-                options=candidates,
-                default=default_picks,
-                key="bulk_sell_picks",
-            )
-            b1, b2 = st.columns([1.2, 1.4])
-            with b1:
-                bulk_pct = st.selectbox("Diskon Besar (%)", [20, 30, 40, 50], index=1, key="bulk_sell_pct")
-            with b2:
-                if st.button("Terapkan Diskon ke Pilihan", type="primary", use_container_width=True, key="apply_bulk_sell"):
+        st.dataframe(
+            priority_df[["No", "Produk", "Jenis Produk", "Pengrajin", "Harga", "Stok Nimbun", "Terjual", "Prioritas"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.markdown("### Pilih Produk untuk Diskon Besar-Besaran")
+        candidates = priority_df["Produk"].tolist()
+        picked_items = st.multiselect(
+            "Pilih produk prioritas tinggi",
+            options=candidates,
+            default=[],
+            placeholder="Pilih produk untuk diskon besar-besaran...",
+            key="bulk_sell_picks",
+        )
+        b1, b2 = st.columns([1.2, 1.4])
+        with b1:
+            bulk_pct = st.selectbox("Diskon Besar (%)", [20, 30, 40, 50], index=1, key="bulk_sell_pct")
+        with b2:
+            if st.button("Terapkan Diskon ke Pilihan", type="primary", use_container_width=True, key="apply_bulk_sell"):
+                if not picked_items:
+                    st.warning("Pilih minimal satu produk terlebih dahulu.")
+                else:
                     for p_name in picked_items:
                         controls["fabric_discounts"][p_name] = {
                             "active": True,
@@ -1093,5 +1110,3 @@ elif view == "admin_dash":
                     save_kaine_controls(controls)
                     st.success(f"Diskon {bulk_pct}% diterapkan ke {len(picked_items)} produk pilihan.")
                     st.rerun()
-        else:
-            st.info("Belum ada data stok nimbun atau produk untuk diurutkan.")
